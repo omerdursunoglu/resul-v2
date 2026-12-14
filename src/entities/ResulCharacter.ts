@@ -1,18 +1,39 @@
 import * as THREE from 'three';
+import { AssetManager } from '../engine/AssetManager';
 import { EquipSlot, GameItem } from '../types/game';
 
 export type ResulAnimState =
   | 'idle'
   | 'walk'
   | 'run'
+  | 'sprint'
   | 'jump'
+  | 'land'
   | 'dodge'
   | 'attack'
   | 'cast'
   | 'heavy_cast'
   | 'hit'
   | 'dead'
+  | 'victory'
   | 'respawn';
+
+const STATE_TO_CLIP: Record<ResulAnimState, string> = {
+  idle: 'Idle',
+  walk: 'Walk',
+  run: 'Run',
+  sprint: 'Sprint',
+  jump: 'Jump',
+  land: 'Land',
+  dodge: 'Dodge',
+  attack: 'Attack',
+  cast: 'Cast',
+  heavy_cast: 'HeavyCast',
+  hit: 'Hit',
+  dead: 'Death',
+  victory: 'Victory',
+  respawn: 'Victory',
+};
 
 export class ResulCharacter {
   public readonly root = new THREE.Group();
@@ -20,322 +41,197 @@ export class ResulCharacter {
   public readonly velocity = new THREE.Vector3();
 
   // Third-person Camera state
-  public camYaw = 0; // radians around Y
-  public camPitch = 0.42;
-  public camDistance = 12.5;
-  private smoothCamPos = new THREE.Vector3(0, 8, 26);
-  private smoothLookAt = new THREE.Vector3(0, 2.2, 14);
+  public camYaw = 0;
+  public camPitch = 0.24;
+  public camDistance = 9.5;
+  private smoothCamPos = new THREE.Vector3(0, 5.5, 23.5);
+  private smoothLookAt = new THREE.Vector3(0, 1.65, 14);
+  private camRaycaster = new THREE.Raycaster();
 
-  // Articulated anatomical hierarchy
-  private bodyPivot = new THREE.Group();
-  private torso = new THREE.Group();
-  private headGroup = new THREE.Group();
-  private leftArm = new THREE.Group();
-  private leftForearm = new THREE.Group();
-  private rightArm = new THREE.Group();
-  private rightForearm = new THREE.Group();
-  private leftLeg = new THREE.Group();
-  private leftShin = new THREE.Group();
-  private rightLeg = new THREE.Group();
-  private rightShin = new THREE.Group();
-  private cloakMesh!: THREE.Mesh;
-  private staffGroup = new THREE.Group();
-  private staffCrystal!: THREE.Mesh;
+  private modelRoot: THREE.Group | null = null;
+  private mixer: THREE.AnimationMixer | null = null;
+  private actions = new Map<string, THREE.AnimationAction>();
+  private activeAction: THREE.AnimationAction | null = null;
+  private activeClipName = '';
+
+  // Key bones & attachments
+  private staffCrystalObj: THREE.Object3D | null = null;
   private leftHandAura!: THREE.Mesh;
   private rightHandAura!: THREE.Mesh;
+  private staffTipAura!: THREE.Mesh;
   private tierCrown!: THREE.Mesh;
-  private tierShoulders: THREE.Mesh[] = [];
   private respawnBeam!: THREE.Mesh;
+  private staffLight!: THREE.PointLight;
 
-  // Materials for live visual evolution & gear appearance
-  private armorMat!: THREE.MeshStandardMaterial;
-  private trimMat!: THREE.MeshStandardMaterial;
-  private cloakMat!: THREE.MeshStandardMaterial;
-  private staffCrystalMat!: THREE.MeshStandardMaterial;
+  // Named PBR Materials extracted from resul.glb for live gear/evolution tinting
+  private armorMat: THREE.MeshStandardMaterial | null = null;
+  private robeMat: THREE.MeshStandardMaterial | null = null;
+  private trimMat: THREE.MeshStandardMaterial | null = null;
+  private cloakMat: THREE.MeshStandardMaterial | null = null;
+  private crystalMat: THREE.MeshStandardMaterial | null = null;
+  private eyeMat: THREE.MeshStandardMaterial | null = null;
   private handAuraMat!: THREE.MeshBasicMaterial;
-  private eyeMat!: THREE.MeshBasicMaterial;
 
   // Movement & animation state
-  public yaw = Math.PI; // Facing -Z / outward initially or toward Core
+  public yaw = Math.PI;
   public onGround = true;
   public animState: ResulAnimState = 'idle';
   private animTimer = 0;
+  private continuousMoveTime = 0;
+  private landTimer = 0;
   private dodgeTimer = 0;
   private dodgeCooldown = 0;
   private dodgeDir = new THREE.Vector3();
   private actionLockTimer = 0;
   private hitFlashTimer = 0;
+  private victoryTimer = 0;
   public invulnerableTimer = 0;
   public isDead = false;
   private respawnTimer = 0;
   public levitateHeight = 0;
 
+  // Footstep callback timing
+  private stepAccum = 0;
+  public onFootstep?: () => void;
+
   constructor(scene: THREE.Scene) {
-    this.buildCharacterMesh();
+    this.buildFromGLB();
     this.root.position.copy(this.position);
     scene.add(this.root);
   }
 
-  private buildCharacterMesh(): void {
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: 0xd8b49c,
-      roughness: 0.62,
-      metalness: 0.05,
-    });
-    const hairMat = new THREE.MeshStandardMaterial({
-      color: 0x17141d,
-      roughness: 0.85,
-    });
-    this.armorMat = new THREE.MeshStandardMaterial({
-      color: 0x161224,
-      roughness: 0.42,
-      metalness: 0.55,
-    });
-    this.trimMat = new THREE.MeshStandardMaterial({
-      color: 0x7e22ce,
-      emissive: 0x581c87,
-      emissiveIntensity: 0.9,
-      roughness: 0.28,
-      metalness: 0.75,
-    });
-    this.cloakMat = new THREE.MeshStandardMaterial({
-      color: 0x1f1135,
-      roughness: 0.78,
-      side: THREE.DoubleSide,
-    });
-    this.staffCrystalMat = new THREE.MeshStandardMaterial({
-      color: 0xc084fc,
-      emissive: 0x9333ea,
-      emissiveIntensity: 2.2,
-      roughness: 0.15,
-    });
+  private buildFromGLB(): void {
+    const loaded = AssetManager.cloneSkinnedModel('resul');
     this.handAuraMat = new THREE.MeshBasicMaterial({
       color: 0xa855f7,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.65,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    this.eyeMat = new THREE.MeshBasicMaterial({ color: 0xc084fc });
 
-    this.root.add(this.bodyPivot);
+    if (loaded) {
+      this.modelRoot = loaded.root;
+      // Scale ~1.18 so Resul reads clearly (~2.15m in-world scale) against epic architecture & bosses
+      this.modelRoot.scale.setScalar(1.18);
+      this.root.add(this.modelRoot);
 
-    // Pelvis / Armored Belt
-    const pelvis = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.28, 10), this.armorMat);
-    pelvis.position.y = 0.98;
-    pelvis.castShadow = true;
-    this.bodyPivot.add(pelvis);
+      let handL: THREE.Object3D | null = null;
+      let handR: THREE.Object3D | null = null;
+      let headBone: THREE.Object3D | null = null;
 
-    const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.1, 10), this.trimMat);
-    belt.position.y = 1.04;
-    this.bodyPivot.add(belt);
+      this.modelRoot.traverse((obj) => {
+        if (obj.name === 'StaffCrystal') this.staffCrystalObj = obj;
+        if (obj.name === 'Hand_L') handL = obj;
+        if (obj.name === 'Hand_R') handR = obj;
+        if (obj.name === 'Head') headBone = obj;
 
-    // Armored Tasset / Skirt Panels
-    for (let s = -1; s <= 1; s += 2) {
-      const tasset = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.45, 0.08), this.armorMat);
-      tasset.position.set(s * 0.2, 0.8, 0.06);
-      tasset.rotation.z = s * 0.12;
-      this.bodyPivot.add(tasset);
-    }
+        if ((obj as THREE.Mesh).isMesh) {
+          const mesh = obj as THREE.Mesh;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          // Clone material references once by name so live tinting doesn't mutate shared prototype
+          const mat = mesh.material as THREE.MeshStandardMaterial;
+          if (mat && mat.name) {
+            if (mat.name === 'ResulArmor') {
+              if (!this.armorMat) this.armorMat = mat.clone();
+              mesh.material = this.armorMat;
+            } else if (mat.name === 'ResulRobe') {
+              if (!this.robeMat) this.robeMat = mat.clone();
+              mesh.material = this.robeMat;
+            } else if (mat.name === 'ResulTrim') {
+              if (!this.trimMat) this.trimMat = mat.clone();
+              mesh.material = this.trimMat;
+            } else if (mat.name === 'ResulCloak') {
+              if (!this.cloakMat) this.cloakMat = mat.clone();
+              mesh.material = this.cloakMat;
+            } else if (mat.name === 'ResulStaffCrystal') {
+              if (!this.crystalMat) this.crystalMat = mat.clone();
+              mesh.material = this.crystalMat;
+            } else if (mat.name === 'ResulEyes') {
+              if (!this.eyeMat) this.eyeMat = mat.clone();
+              mesh.material = this.eyeMat;
+            }
+          }
+        }
+      });
 
-    // Torso (anatomical tapered chestplate + dark mage tunic)
-    this.torso.position.y = 1.12;
-    this.bodyPivot.add(this.torso);
+      // Setup AnimationMixer & all 13 skeletal clips
+      this.mixer = new THREE.AnimationMixer(this.modelRoot);
+      const oneShotClips = new Set(['Jump', 'Land', 'Dodge', 'Attack', 'Cast', 'HeavyCast', 'Hit', 'Death', 'Victory']);
 
-    const chest = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.23, 0.56, 12), this.armorMat);
-    chest.position.y = 0.28;
-    chest.scale.set(1.15, 1, 0.78);
-    chest.castShadow = true;
-    this.torso.add(chest);
+      for (const clip of loaded.animations) {
+        const action = this.mixer.clipAction(clip);
+        if (oneShotClips.has(clip.name)) {
+          action.setLoop(THREE.LoopOnce, 1);
+          action.clampWhenFinished = clip.name === 'Death';
+        } else {
+          action.setLoop(THREE.LoopRepeat, Infinity);
+        }
+        this.actions.set(clip.name, action);
+      }
 
-    // Glowing Arcane Core Emblem on chestplate
-    const emblem = new THREE.Mesh(new THREE.OctahedronGeometry(0.085, 0), this.trimMat);
-    emblem.position.set(0, 0.34, 0.24);
-    emblem.scale.set(0.8, 1.3, 0.5);
-    this.torso.add(emblem);
+      this.playClip('Idle', 0.01);
 
-    // High Dark Mage Collar
-    const collar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24, 0.28, 0.18, 10, 1, true, Math.PI * 0.65, Math.PI * 1.7),
-      this.trimMat,
-    );
-    collar.position.set(0, 0.56, -0.02);
-    this.torso.add(collar);
+      // Hand Arcane Energy Auras
+      this.leftHandAura = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), this.handAuraMat);
+      this.rightHandAura = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 10), this.handAuraMat);
+      if (handL) {
+        this.leftHandAura.position.set(0, 0.06, 0);
+        (handL as THREE.Object3D).add(this.leftHandAura);
+      } else {
+        this.leftHandAura.position.set(-0.32, 0.95, 0);
+        this.root.add(this.leftHandAura);
+      }
+      if (handR) {
+        this.rightHandAura.position.set(0, 0.06, 0);
+        (handR as THREE.Object3D).add(this.rightHandAura);
+      } else {
+        this.rightHandAura.position.set(0.32, 0.95, 0);
+        this.root.add(this.rightHandAura);
+      }
 
-    // Flowing Cloak attached to upper back
-    const cloakGeo = new THREE.PlaneGeometry(0.95, 1.45, 6, 8);
-    cloakGeo.translate(0, -0.72, 0);
-    this.cloakMesh = new THREE.Mesh(cloakGeo, this.cloakMat);
-    this.cloakMesh.position.set(0, 0.54, -0.21);
-    this.cloakMesh.rotation.x = 0.12;
-    this.cloakMesh.castShadow = true;
-    this.torso.add(this.cloakMesh);
+      // Staff Tip Energy Halo & Subtle Dynamic PointLight
+      this.staffTipAura = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 12), this.handAuraMat);
+      this.staffLight = new THREE.PointLight(0xa855f7, 3.5, 9);
+      if (this.staffCrystalObj) {
+        this.staffCrystalObj.add(this.staffTipAura);
+        this.staffCrystalObj.add(this.staffLight);
+      } else {
+        this.staffTipAura.position.set(0.34, 2.0, 0.2);
+        this.root.add(this.staffTipAura, this.staffLight);
+      }
 
-    // Neck & Detailed Head (Face, Eyes, Nose, Hair, Beard)
-    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.14, 10), skinMat);
-    neck.position.y = 0.6;
-    this.torso.add(neck);
-
-    this.headGroup.position.set(0, 0.78, 0.02);
-    this.torso.add(this.headGroup);
-
-    const cranium = new THREE.Mesh(new THREE.SphereGeometry(0.185, 16, 14), skinMat);
-    cranium.scale.set(0.92, 1.08, 0.98);
-    cranium.castShadow = true;
-    this.headGroup.add(cranium);
-
-    // Sculpted Jaw & Nose
-    const jaw = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.12, 0.18), skinMat);
-    jaw.position.set(0, -0.09, 0.04);
-    this.headGroup.add(jaw);
-
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.028, 0.07, 4), skinMat);
-    nose.rotation.x = Math.PI / 2;
-    nose.position.set(0, 0.0, 0.18);
-    this.headGroup.add(nose);
-
-    // Glowing Arcane Eyes & Brows
-    for (const side of [-1, 1]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 8), this.eyeMat);
-      eye.position.set(side * 0.062, 0.03, 0.158);
-      this.headGroup.add(eye);
-
-      const brow = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.016, 0.03), hairMat);
-      brow.position.set(side * 0.062, 0.062, 0.16);
-      brow.rotation.z = side * -0.18;
-      this.headGroup.add(brow);
-    }
-
-    // Sculpted Beard & Mustache
-    const beard = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.18, 7), hairMat);
-    beard.rotation.x = Math.PI;
-    beard.position.set(0, -0.14, 0.085);
-    this.headGroup.add(beard);
-
-    const sideBeardL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.11, 0.1), hairMat);
-    sideBeardL.position.set(-0.085, -0.07, 0.07);
-    const sideBeardR = sideBeardL.clone();
-    sideBeardR.position.x = 0.085;
-    this.headGroup.add(sideBeardL, sideBeardR);
-
-    // Layered Dark Hair
-    const hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.198, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.62), hairMat);
-    hairTop.position.set(0, 0.02, -0.015);
-    hairTop.rotation.x = -0.2;
-    this.headGroup.add(hairTop);
-
-    const hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.24, 0.14), hairMat);
-    hairBack.position.set(0, -0.05, -0.13);
-    hairBack.rotation.x = 0.15;
-    this.headGroup.add(hairBack);
-
-    // Level Evolution Crown (hidden at level 1, revealed at higher tiers)
-    this.tierCrown = new THREE.Mesh(
-      new THREE.TorusGeometry(0.24, 0.022, 6, 24),
-      new THREE.MeshBasicMaterial({ color: 0xfde047 }),
-    );
-    this.tierCrown.rotation.x = Math.PI / 2;
-    this.tierCrown.position.y = 0.25;
-    this.tierCrown.visible = false;
-    this.headGroup.add(this.tierCrown);
-
-    // Arms + Shoulder Pauldrons + Glowing Hands + Arcane Staff
-    this.leftArm.position.set(-0.4, 0.5, 0);
-    this.rightArm.position.set(0.4, 0.5, 0);
-    this.torso.add(this.leftArm, this.rightArm);
-
-    for (const [armGroup, forearmGroup, side] of [
-      [this.leftArm, this.leftForearm, -1],
-      [this.rightArm, this.rightForearm, 1],
-    ] as const) {
-      // Pauldron
-      const pauldron = new THREE.Mesh(new THREE.SphereGeometry(0.155, 10, 8), this.trimMat);
-      pauldron.scale.set(1.1, 0.85, 1.1);
-      pauldron.castShadow = true;
-      armGroup.add(pauldron);
-      this.tierShoulders.push(pauldron);
-
-      // Upper arm
-      const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.075, 0.34, 8), this.armorMat);
-      upper.position.y = -0.18;
-      upper.castShadow = true;
-      armGroup.add(upper);
-
-      forearmGroup.position.set(0, -0.35, 0);
-      armGroup.add(forearmGroup);
-
-      const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.06, 0.32, 8), this.trimMat);
-      lower.position.y = -0.16;
-      lower.castShadow = true;
-      forearmGroup.add(lower);
-
-      const hand = new THREE.Mesh(new THREE.SphereGeometry(0.062, 8, 8), skinMat);
-      hand.position.y = -0.34;
-      forearmGroup.add(hand);
-
-      const aura = new THREE.Mesh(new THREE.SphereGeometry(0.13, 10, 10), this.handAuraMat);
-      aura.position.y = -0.34;
-      forearmGroup.add(aura);
-
-      if (side === -1) this.leftHandAura = aura;
-      else this.rightHandAura = aura;
-    }
-
-    // Ornate Arcane Staff in Right Hand
-    this.staffGroup.position.set(0, -0.34, 0.05);
-    this.staffGroup.rotation.x = Math.PI * 0.45;
-    this.rightForearm.add(this.staffGroup);
-
-    const shaft = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.03, 0.036, 2.25, 8),
-      new THREE.MeshStandardMaterial({ color: 0x1e162e, roughness: 0.4, metalness: 0.6 }),
-    );
-    shaft.position.y = 0.45;
-    shaft.castShadow = true;
-    this.staffGroup.add(shaft);
-
-    const cradle = new THREE.Mesh(new THREE.TorusGeometry(0.14, 0.025, 6, 16, Math.PI * 1.4), this.trimMat);
-    cradle.position.y = 1.62;
-    cradle.rotation.z = -Math.PI * 0.2;
-    this.staffGroup.add(cradle);
-
-    this.staffCrystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.13, 0), this.staffCrystalMat);
-    this.staffCrystal.scale.set(0.8, 1.45, 0.8);
-    this.staffCrystal.position.y = 1.66;
-    this.staffGroup.add(this.staffCrystal);
-
-    // Legs (thigh + knee + shin + armored boots)
-    this.leftLeg.position.set(-0.15, 0.92, 0);
-    this.rightLeg.position.set(0.15, 0.92, 0);
-    this.bodyPivot.add(this.leftLeg, this.rightLeg);
-
-    for (const [legGroup, shinGroup] of [
-      [this.leftLeg, this.leftShin],
-      [this.rightLeg, this.rightShin],
-    ] as const) {
-      const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.088, 0.44, 8), this.armorMat);
-      thigh.position.y = -0.22;
-      thigh.castShadow = true;
-      legGroup.add(thigh);
-
-      shinGroup.position.set(0, -0.45, 0);
-      legGroup.add(shinGroup);
-
-      const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.072, 0.44, 8), this.trimMat);
-      shin.position.y = -0.22;
-      shin.castShadow = true;
-      shinGroup.add(shin);
-
-      const boot = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.11, 0.24), this.armorMat);
-      boot.position.set(0, -0.44, 0.04);
-      boot.castShadow = true;
-      shinGroup.add(boot);
+      // Level 10 Ascension Crown
+      this.tierCrown = new THREE.Mesh(
+        new THREE.TorusGeometry(0.16, 0.016, 8, 24),
+        new THREE.MeshBasicMaterial({ color: 0xfde047 }),
+      );
+      this.tierCrown.rotation.x = Math.PI / 2;
+      this.tierCrown.visible = false;
+      if (headBone) {
+        this.tierCrown.position.set(0, 0.28, 0);
+        (headBone as THREE.Object3D).add(this.tierCrown);
+      } else {
+        this.tierCrown.position.set(0, 2.25, 0);
+        this.root.add(this.tierCrown);
+      }
+    } else {
+      // Safe fallback if GLB failed to load
+      this.leftHandAura = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), this.handAuraMat);
+      this.rightHandAura = new THREE.Mesh(new THREE.SphereGeometry(0.12, 8, 8), this.handAuraMat);
+      this.staffTipAura = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), this.handAuraMat);
+      this.tierCrown = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.02, 6, 18), new THREE.MeshBasicMaterial({ color: 0xfde047 }));
+      this.tierCrown.visible = false;
+      this.staffLight = new THREE.PointLight(0xa855f7, 3.5, 9);
+      this.root.add(this.leftHandAura, this.rightHandAura, this.staffTipAura, this.tierCrown, this.staffLight);
     }
 
     // Respawn Light Pillar
     this.respawnBeam = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.9, 1.3, 18, 16, 1, true),
+      new THREE.CylinderGeometry(0.85, 1.25, 18, 16, 1, true),
       new THREE.MeshBasicMaterial({
-        color: 0xc084fc,
+        color: 0x38bdf8,
         transparent: true,
         opacity: 0,
         blending: THREE.AdditiveBlending,
@@ -347,60 +243,84 @@ export class ResulCharacter {
     this.root.add(this.respawnBeam);
   }
 
-  public applyEvolutionAndEquipment(level: number, equipped: Partial<Record<EquipSlot, GameItem>>): void {
-    // Base evolution tier by Resul's level
-    if (level >= 10) {
-      this.tierCrown.visible = true;
-      this.trimMat.color.setHex(0xf59e0b);
-      this.trimMat.emissive.setHex(0xb45309);
-      this.tierShoulders.forEach((p) => p.scale.set(1.35, 1.05, 1.35));
-    } else if (level >= 5) {
-      this.tierCrown.visible = false;
-      this.trimMat.color.setHex(0xa855f7);
-      this.trimMat.emissive.setHex(0x7e22ce);
-      this.tierShoulders.forEach((p) => p.scale.set(1.22, 0.95, 1.22));
-    } else {
-      this.tierCrown.visible = false;
-      this.trimMat.color.setHex(0x7e22ce);
-      this.trimMat.emissive.setHex(0x581c87);
-      this.tierShoulders.forEach((p) => p.scale.set(1.1, 0.85, 1.1));
+  private playClip(clipName: string, fadeSec = 0.16, timeScale = 1.0): void {
+    if (!this.mixer) return;
+    const next = this.actions.get(clipName);
+    if (!next) return;
+
+    next.timeScale = timeScale;
+    if (this.activeClipName === clipName && this.activeAction) {
+      return;
     }
 
-    // Equipped Armor tint
-    if (equipped.armor) {
+    next.reset();
+    next.enabled = true;
+    next.setEffectiveWeight(1);
+    next.play();
+
+    if (this.activeAction && this.activeAction !== next) {
+      this.activeAction.crossFadeTo(next, fadeSec, true);
+    }
+
+    this.activeAction = next;
+    this.activeClipName = clipName;
+  }
+
+  public applyEvolutionAndEquipment(level: number, equipped: Partial<Record<EquipSlot, GameItem>>): void {
+    // Base evolution tier
+    if (level >= 10) {
+      this.tierCrown.visible = true;
+      this.trimMat?.color.setHex(0xf59e0b);
+      this.trimMat?.emissive.setHex(0xb45309);
+    } else if (level >= 5) {
+      this.tierCrown.visible = false;
+      this.trimMat?.color.setHex(0xa855f7);
+      this.trimMat?.emissive.setHex(0x7e22ce);
+    } else {
+      this.tierCrown.visible = false;
+      this.trimMat?.color.setHex(0x8b5cf6);
+      this.trimMat?.emissive.setHex(0x5b21b6);
+    }
+
+    // Equipped Armor tint (preserving readable contrast — never pure black!)
+    if (equipped.armor && this.armorMat) {
       if (equipped.armor.rarity === 'Mythic') {
-        this.armorMat.color.setHex(0x2a0812);
-        this.trimMat.color.setHex(0xef4444);
-        this.trimMat.emissive.setHex(0xb91c1c);
+        this.armorMat.color.setHex(0x5c192b);
+        this.trimMat?.color.setHex(0xf43f5e);
+        this.trimMat?.emissive.setHex(0xbe123c);
       } else if (equipped.armor.rarity === 'Legendary') {
-        this.armorMat.color.setHex(0x1f170a);
-        this.trimMat.color.setHex(0xfbbf24);
-        this.trimMat.emissive.setHex(0xd97706);
+        this.armorMat.color.setHex(0x4a3518);
+        this.trimMat?.color.setHex(0xfbbf24);
+        this.trimMat?.emissive.setHex(0xd97706);
       } else if (equipped.armor.rarity === 'Epic') {
-        this.armorMat.color.setHex(0x1b0f2e);
+        this.armorMat.color.setHex(0x3a235e);
       } else {
-        this.armorMat.color.setHex(0x161224);
+        this.armorMat.color.setHex(0x2d2847);
       }
     }
 
-    // Equipped Cloak tint
-    if (equipped.cloak) {
-      this.cloakMat.color.set(equipped.cloak.colorHex).multiplyScalar(0.35);
+    if (equipped.cloak && this.cloakMat) {
+      if (equipped.cloak.rarity === 'Common') {
+        this.cloakMat.color.setHex(0x23123f);
+      } else {
+        this.cloakMat.color.set(equipped.cloak.colorHex).lerp(new THREE.Color(0x1b0e30), 0.55);
+      }
     }
 
-    // Equipped Staff crystal glow
     if (equipped.staff) {
-      this.staffCrystalMat.color.set(equipped.staff.colorHex);
-      this.staffCrystalMat.emissive.set(equipped.staff.colorHex);
-      this.handAuraMat.color.set(equipped.staff.colorHex);
+      const crystalHex = equipped.staff.id === 'starter_staff' ? '#a855f7' : equipped.staff.colorHex;
+      this.crystalMat?.color.set(crystalHex);
+      this.crystalMat?.emissive.set(crystalHex);
+      this.handAuraMat.color.set(crystalHex);
+      this.staffLight.color.set(crystalHex);
     }
   }
 
   public triggerDodge(moveDir: THREE.Vector3): boolean {
     if (this.isDead || this.dodgeCooldown > 0 || this.dodgeTimer > 0) return false;
-    this.dodgeTimer = 0.36;
-    this.dodgeCooldown = 1.05;
-    this.invulnerableTimer = 0.42;
+    this.dodgeTimer = 0.38;
+    this.dodgeCooldown = 1.0;
+    this.invulnerableTimer = 0.45;
     this.animState = 'dodge';
     this.animTimer = 0;
     if (moveDir.lengthSq() > 0.01) {
@@ -408,14 +328,16 @@ export class ResulCharacter {
     } else {
       this.dodgeDir.set(Math.sin(this.yaw), 0, Math.cos(this.yaw)).normalize();
     }
+    this.playClip('Dodge', 0.06, 1.4);
     return true;
   }
 
   public triggerJump(): boolean {
     if (this.isDead || !this.onGround || this.dodgeTimer > 0) return false;
-    this.velocity.y = 11.5;
+    this.velocity.y = 11.8;
     this.onGround = false;
     this.animState = 'jump';
+    this.playClip('Jump', 0.08, 1.0);
     return true;
   }
 
@@ -423,7 +345,15 @@ export class ResulCharacter {
     if (this.isDead) return;
     this.animState = kind;
     this.animTimer = 0;
-    this.actionLockTimer = kind === 'heavy_cast' ? 0.55 : 0.32;
+    this.actionLockTimer = kind === 'heavy_cast' ? 0.56 : 0.32;
+    this.playClip(STATE_TO_CLIP[kind], 0.08, kind === 'attack' ? 1.5 : 1.25);
+  }
+
+  public triggerVictory(): void {
+    if (this.isDead) return;
+    this.victoryTimer = 1.8;
+    this.animState = 'victory';
+    this.playClip('Victory', 0.14, 1.0);
   }
 
   public triggerHit(): void {
@@ -432,7 +362,8 @@ export class ResulCharacter {
     if (this.actionLockTimer <= 0) {
       this.animState = 'hit';
       this.animTimer = 0;
-      this.actionLockTimer = 0.2;
+      this.actionLockTimer = 0.22;
+      this.playClip('Hit', 0.06, 1.3);
     }
   }
 
@@ -441,6 +372,7 @@ export class ResulCharacter {
     this.animState = 'dead';
     this.animTimer = 0;
     this.respawnTimer = 3.0;
+    this.playClip('Death', 0.1, 1.0);
   }
 
   public getForwardDirection(): THREE.Vector3 {
@@ -449,8 +381,11 @@ export class ResulCharacter {
 
   public getStaffTipWorldPos(): THREE.Vector3 {
     const v = new THREE.Vector3();
-    this.staffCrystal.getWorldPosition(v);
-    return v;
+    if (this.staffCrystalObj) {
+      this.staffCrystalObj.getWorldPosition(v);
+      return v;
+    }
+    return this.position.clone().add(new THREE.Vector3(0, 1.8, 0));
   }
 
   public update(
@@ -458,6 +393,7 @@ export class ResulCharacter {
     elapsed: number,
     inputDir: THREE.Vector3,
     moveSpeedStat: number,
+    isSprintHeld: boolean,
     getTerrainHeight: (x: number, z: number) => number,
     onRespawn: () => void,
   ): void {
@@ -465,31 +401,32 @@ export class ResulCharacter {
     if (this.dodgeCooldown > 0) this.dodgeCooldown = Math.max(0, this.dodgeCooldown - dt);
     if (this.invulnerableTimer > 0) this.invulnerableTimer = Math.max(0, this.invulnerableTimer - dt);
     if (this.actionLockTimer > 0) this.actionLockTimer = Math.max(0, this.actionLockTimer - dt);
+    if (this.landTimer > 0) this.landTimer = Math.max(0, this.landTimer - dt);
+    if (this.victoryTimer > 0) this.victoryTimer = Math.max(0, this.victoryTimer - dt);
 
     // Hit flash visual feedback
-    if (this.hitFlashTimer > 0) {
-      this.hitFlashTimer -= dt;
-      this.armorMat.emissive.setHex(0x991b1b);
-      this.armorMat.emissiveIntensity = 1.2;
-    } else {
-      this.armorMat.emissive.setHex(0x000000);
-      this.armorMat.emissiveIntensity = 0;
+    if (this.armorMat) {
+      if (this.hitFlashTimer > 0) {
+        this.hitFlashTimer -= dt;
+        this.armorMat.emissive.setHex(0xb91c1c);
+        this.armorMat.emissiveIntensity = 1.0;
+      } else {
+        this.armorMat.emissive.setHex(0x000000);
+        this.armorMat.emissiveIntensity = 0;
+      }
     }
 
     if (this.isDead) {
       this.respawnTimer -= dt;
-      // Collapse animation
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, -Math.PI / 2, dt * 6);
-      this.bodyPivot.position.y = THREE.MathUtils.lerp(this.bodyPivot.position.y, 0.2, dt * 6);
+      this.mixer?.update(dt);
       if (this.respawnTimer <= 0) {
         this.isDead = false;
-        this.position.set(0, 0, 14);
+        this.position.set(0, getTerrainHeight(0, 14), 14);
         this.velocity.set(0, 0, 0);
-        this.bodyPivot.rotation.set(0, 0, 0);
-        this.bodyPivot.position.y = 0;
         this.animState = 'respawn';
         this.animTimer = 0;
         this.invulnerableTimer = 2.0;
+        this.playClip('Victory', 0.1, 1.2);
         onRespawn();
       }
       this.root.position.copy(this.position);
@@ -505,27 +442,43 @@ export class ResulCharacter {
       beamMat.opacity = 0;
     }
 
-    // Horizontal Movement or Dodge
-    const speed = 9.2 * (1 + moveSpeedStat / 100);
+    // Horizontal Movement / Sprint / Dodge
+    const isMoving = inputDir.lengthSq() > 0.001;
+    if (isMoving) this.continuousMoveTime += dt;
+    else this.continuousMoveTime = 0;
+
+    const sprinting = isMoving && (isSprintHeld || this.continuousMoveTime > 1.4);
+    const baseSpeed = 9.4 * (1 + moveSpeedStat / 100);
+    const speed = sprinting ? baseSpeed * 1.28 : baseSpeed;
+
     if (this.dodgeTimer > 0) {
       this.dodgeTimer -= dt;
-      this.position.addScaledVector(this.dodgeDir, speed * 2.25 * dt);
+      this.position.addScaledVector(this.dodgeDir, baseSpeed * 2.25 * dt);
       this.yaw = Math.atan2(this.dodgeDir.x, this.dodgeDir.z);
-    } else if (inputDir.lengthSq() > 0.001) {
+    } else if (isMoving) {
       const worldDir = inputDir.clone().normalize();
       this.position.addScaledVector(worldDir, speed * dt);
       const targetYaw = Math.atan2(worldDir.x, worldDir.z);
-      // Smooth angular turn
       let diff = targetYaw - this.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;
       while (diff < -Math.PI) diff += Math.PI * 2;
-      this.yaw += diff * Math.min(1, dt * 14);
+      this.yaw += diff * Math.min(1, dt * 15);
 
-      if (this.actionLockTimer <= 0 && this.onGround && this.animState !== 'respawn') {
-        this.animState = speed > 10.5 ? 'run' : 'walk';
+      if (this.actionLockTimer <= 0 && this.onGround && this.landTimer <= 0 && this.animState !== 'respawn') {
+        this.animState = sprinting ? 'sprint' : speed > 10.2 ? 'run' : 'walk';
       }
-    } else if (this.actionLockTimer <= 0 && this.onGround && this.animState !== 'respawn') {
+
+      // Synchronized footstep audio timing
+      if (this.onGround) {
+        this.stepAccum += dt * (sprinting ? 2.9 : 2.1);
+        if (this.stepAccum >= 1) {
+          this.stepAccum -= 1;
+          this.onFootstep?.();
+        }
+      }
+    } else if (this.actionLockTimer <= 0 && this.onGround && this.landTimer <= 0 && this.victoryTimer <= 0 && this.animState !== 'respawn') {
       this.animState = 'idle';
+      this.stepAccum = 0.6;
     }
 
     // Keep inside playable world radius
@@ -535,7 +488,7 @@ export class ResulCharacter {
       this.position.z *= 175 / r;
     }
 
-    // Gravity & Ground clamping
+    // Gravity & Ground clamping with Landing transition
     const groundY = getTerrainHeight(this.position.x, this.position.z);
     if (!this.onGround || this.velocity.y > 0) {
       this.velocity.y -= 28 * dt;
@@ -544,6 +497,9 @@ export class ResulCharacter {
         this.position.y = groundY;
         this.velocity.y = 0;
         this.onGround = true;
+        this.landTimer = 0.22;
+        this.animState = 'land';
+        this.playClip('Land', 0.06, 1.35);
       } else if (this.actionLockTimer <= 0) {
         this.animState = 'jump';
       }
@@ -554,114 +510,86 @@ export class ResulCharacter {
     this.root.position.set(this.position.x, this.position.y + this.levitateHeight, this.position.z);
     this.root.rotation.y = this.yaw;
 
-    this.animateLimbs(dt, elapsed);
-  }
+    // Drive AnimationMixer smoothly matched to locomotion speed
+    if (this.actionLockTimer <= 0 && this.dodgeTimer <= 0 && this.landTimer <= 0 && this.victoryTimer <= 0 && this.animState !== 'respawn') {
+      const clipName = STATE_TO_CLIP[this.animState];
+      let timeScale = 1.0;
+      if (this.animState === 'walk') timeScale = (speed / 9.4) * 1.15;
+      else if (this.animState === 'run') timeScale = (speed / 9.4) * 1.18;
+      else if (this.animState === 'sprint') timeScale = (speed / 12.0) * 1.25;
+      this.playClip(clipName, 0.16, timeScale);
+    }
 
-  private animateLimbs(dt: number, elapsed: number): void {
-    const s = Math.min(1, dt * 14);
+    this.mixer?.update(dt);
 
-    // Constant arcane hand energy pulse & staff crystal spin
-    const auraPulse = 0.85 + Math.sin(elapsed * 6) * 0.2;
+    // Controlled arcane hand & staff energy pulse
+    const auraPulse = 0.85 + Math.sin(elapsed * 5.5) * 0.18;
     this.leftHandAura.scale.setScalar(auraPulse);
     this.rightHandAura.scale.setScalar(auraPulse);
-    this.staffCrystal.rotation.y = elapsed * 2.4;
+    this.staffTipAura.scale.setScalar(0.9 + Math.sin(elapsed * 4.5) * 0.18);
     if (this.tierCrown.visible) {
       this.tierCrown.rotation.z = elapsed * 1.5;
     }
-
-    // Reset default pose targets
-    let torsoTilt = 0;
-    let lLegX = 0;
-    let rLegX = 0;
-    let lArmX = -0.15;
-    let rArmX = -0.25;
-    let rArmZ = 0;
-    let lArmZ = 0;
-    let bobY = 0;
-    let rollX = 0;
-
-    if (this.animState === 'idle' || this.animState === 'respawn') {
-      bobY = Math.sin(elapsed * 2.4) * 0.03;
-      lArmX = -0.12 + Math.sin(elapsed * 2.4) * 0.05;
-      rArmX = -0.28 + Math.cos(elapsed * 2.4) * 0.05;
-      this.cloakMesh.rotation.x = 0.14 + Math.sin(elapsed * 3.1) * 0.06;
-    } else if (this.animState === 'walk' || this.animState === 'run') {
-      const freq = this.animState === 'run' ? 12 : 8.5;
-      const amp = this.animState === 'run' ? 0.72 : 0.48;
-      const t = elapsed * freq;
-      lLegX = Math.sin(t) * amp;
-      rLegX = -Math.sin(t) * amp;
-      lArmX = -Math.sin(t) * amp * 0.75;
-      rArmX = Math.sin(t) * amp * 0.45 - 0.3;
-      torsoTilt = this.animState === 'run' ? 0.18 : 0.09;
-      bobY = Math.abs(Math.cos(t)) * 0.08;
-      this.cloakMesh.rotation.x = 0.35 + Math.sin(t * 2) * 0.1;
-    } else if (this.animState === 'jump') {
-      lLegX = -0.35;
-      rLegX = 0.25;
-      lArmZ = -0.45;
-      rArmZ = 0.45;
-      this.cloakMesh.rotation.x = 0.55;
-    } else if (this.animState === 'dodge') {
-      rollX = (this.animTimer / 0.36) * Math.PI * 2;
-      bobY = 0.25;
-    } else if (this.animState === 'attack' || this.animState === 'cast') {
-      const swing = Math.sin(Math.min(1, this.animTimer / 0.28) * Math.PI);
-      rArmX = -0.3 - swing * 1.45;
-      lArmX = -0.2 - swing * 0.75;
-      torsoTilt = swing * 0.15;
-    } else if (this.animState === 'heavy_cast') {
-      const lift = Math.sin(Math.min(1, this.animTimer / 0.5) * Math.PI);
-      rArmX = -0.4 - lift * 2.1;
-      lArmX = -0.4 - lift * 1.9;
-      rArmZ = 0.35 * lift;
-      lArmZ = -0.35 * lift;
-      torsoTilt = -0.15 * lift;
-    } else if (this.animState === 'hit') {
-      torsoTilt = -0.28;
-    }
-
-    if (this.animState === 'dodge') {
-      this.bodyPivot.rotation.x = rollX;
-    } else {
-      this.bodyPivot.rotation.x = THREE.MathUtils.lerp(this.bodyPivot.rotation.x, 0, s);
-    }
-
-    this.bodyPivot.position.y = THREE.MathUtils.lerp(this.bodyPivot.position.y, bobY, s);
-    this.torso.rotation.x = THREE.MathUtils.lerp(this.torso.rotation.x, torsoTilt, s);
-    this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, lLegX, s);
-    this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, rLegX, s);
-    this.leftShin.rotation.x = Math.max(0, -this.leftLeg.rotation.x * 0.7);
-    this.rightShin.rotation.x = Math.max(0, -this.rightLeg.rotation.x * 0.7);
-
-    this.leftArm.rotation.x = THREE.MathUtils.lerp(this.leftArm.rotation.x, lArmX, s);
-    this.leftArm.rotation.z = THREE.MathUtils.lerp(this.leftArm.rotation.z, lArmZ, s);
-    this.rightArm.rotation.x = THREE.MathUtils.lerp(this.rightArm.rotation.x, rArmX, s);
-    this.rightArm.rotation.z = THREE.MathUtils.lerp(this.rightArm.rotation.z, rArmZ, s);
   }
 
-  public updateCamera(camera: THREE.PerspectiveCamera, dt: number, getTerrainHeight: (x: number, z: number) => number): void {
+  public updateCamera(
+    camera: THREE.PerspectiveCamera,
+    dt: number,
+    getTerrainHeight: (x: number, z: number) => number,
+    obstacles: THREE.Object3D[] = [],
+  ): void {
     const horizDist = Math.cos(this.camPitch) * this.camDistance;
     const vertDist = Math.sin(this.camPitch) * this.camDistance;
 
-    const targetCamPos = new THREE.Vector3(
-      this.position.x - Math.sin(this.camYaw) * horizDist,
-      this.position.y + this.levitateHeight + 2.4 + vertDist,
-      this.position.z - Math.cos(this.camYaw) * horizDist,
-    );
-
-    // Prevent camera from clipping below terrain
-    const camGround = getTerrainHeight(targetCamPos.x, targetCamPos.z) + 1.2;
-    if (targetCamPos.y < camGround) targetCamPos.y = camGround;
+    // Slight right-shoulder offset so Resul never blocks center aim reticle/target
+    const rightX = Math.cos(this.camYaw) * 0.65;
+    const rightZ = -Math.sin(this.camYaw) * 0.65;
 
     const targetLook = new THREE.Vector3(
-      this.position.x,
-      this.position.y + this.levitateHeight + 1.9,
-      this.position.z,
+      this.position.x + rightX * 0.45,
+      this.position.y + this.levitateHeight + 1.85,
+      this.position.z + rightZ * 0.45,
     );
 
-    const lerpAmt = Math.min(1, dt * 12);
-    this.smoothCamPos.lerp(targetCamPos, lerpAmt);
+    const desiredCamPos = new THREE.Vector3(
+      targetLook.x - Math.sin(this.camYaw) * horizDist + rightX * 0.55,
+      this.position.y + this.levitateHeight + 2.0 + vertDist,
+      targetLook.z - Math.cos(this.camYaw) * horizDist + rightZ * 0.55,
+    );
+
+    // Terrain ray-step clearance (never clip through hills/ridges)
+    const dir = desiredCamPos.clone().sub(targetLook);
+    const fullDist = dir.length();
+    if (fullDist > 0.05) {
+      dir.normalize();
+      for (let step = 0.25; step <= 1.0; step += 0.25) {
+        const px = targetLook.x + dir.x * fullDist * step;
+        const pz = targetLook.z + dir.z * fullDist * step;
+        const py = targetLook.y + dir.y * fullDist * step;
+        const th = getTerrainHeight(px, pz) + 1.15;
+        if (py < th && step === 1.0) {
+          desiredCamPos.y = th;
+        }
+      }
+
+      // Architecture/rock occlusion pull-in
+      if (obstacles.length > 0) {
+        this.camRaycaster.set(targetLook, dir);
+        this.camRaycaster.near = 0.6;
+        this.camRaycaster.far = fullDist;
+        const hits = this.camRaycaster.intersectObjects(obstacles, true);
+        if (hits.length > 0 && hits[0].distance < fullDist) {
+          const safeDist = Math.max(2.6, hits[0].distance - 0.55);
+          desiredCamPos.copy(targetLook).addScaledVector(dir, safeDist);
+        }
+      }
+    }
+
+    const camGround = getTerrainHeight(desiredCamPos.x, desiredCamPos.z) + 1.1;
+    if (desiredCamPos.y < camGround) desiredCamPos.y = camGround;
+
+    const lerpAmt = Math.min(1, dt * 13);
+    this.smoothCamPos.lerp(desiredCamPos, lerpAmt);
     this.smoothLookAt.lerp(targetLook, lerpAmt);
 
     camera.position.copy(this.smoothCamPos);

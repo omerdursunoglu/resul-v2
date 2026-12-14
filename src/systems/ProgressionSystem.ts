@@ -21,8 +21,8 @@ export class ProgressionSystem {
   public bossesKilled = 0;
   public dragonsKilled = 0;
 
-  public hp = 320;
-  public mana = 160;
+  public hp = 350;
+  public mana = 150;
 
   public equipped: Partial<Record<EquipSlot, GameItem>> = createStarterItems();
   public inventory: GameItem[] = [];
@@ -50,39 +50,39 @@ export class ProgressionSystem {
   public quests: QuestProgress[] = [
     {
       id: 'q_defend_3',
-      title: 'Bastion of Sanctuary',
-      description: 'Survive 3 waves defending the Sanctuary Core.',
+      title: 'Sanctuary Kalesi Savunması',
+      description: 'Sanctuary Core’u koruyarak 3 Wave hayatta kal.',
       target: 3,
       current: 0,
       completed: false,
-      rewardText: '+150 Essence & +2 Arcane Crystals',
+      rewardText: '+150 Essence & +2 Arcane Kristal',
     },
     {
       id: 'q_slay_25',
-      title: 'Bane of the Horde',
-      description: 'Defeat 25 creatures of darkness.',
+      title: 'Karanlık Sürünün Kâbusu',
+      description: '25 karanlık yaratığı alt et.',
       target: 25,
       current: 0,
       completed: false,
-      rewardText: '+120 Essence & +4 Dark Stone',
+      rewardText: '+120 Essence & +4 Kara Taş',
     },
     {
       id: 'q_dragon_1',
-      title: 'Dragonslayer Initiation',
-      description: 'Slay a Dragon in Dragon Valley or during a Raid.',
+      title: 'Ejderha Avcısı Yemini',
+      description: 'Ejderha Vadisi’nde veya Baskın sırasında bir Ejderha katlet.',
       target: 1,
       current: 0,
       completed: false,
-      rewardText: '+3 Dragon Scales & +250 Essence',
+      rewardText: '+3 Ejder Pulu & +250 Essence',
     },
     {
       id: 'q_boss_1',
-      title: 'Fall of the Overlord',
-      description: 'Defeat any Major World Boss.',
+      title: 'Hükümdarın Düşüşü',
+      description: 'Herhangi bir Dünya Boss’unu yen.',
       target: 1,
       current: 0,
       completed: false,
-      rewardText: '+2 Skill Points & +300 Essence',
+      rewardText: '+2 Skill Point & +300 Essence',
     },
   ];
 

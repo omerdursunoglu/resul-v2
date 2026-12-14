@@ -2,12 +2,12 @@ import * as THREE from 'three';
 import { AudioEngine } from '../audio/AudioEngine';
 import { SPELL_MAP } from '../data/spells';
 import { SceneManager } from '../engine/SceneManager';
-import { EnemyEntity, EnemyProjectileSpawn } from '../entities/EnemyEntity';
+import { BossTelegraphAttack, EnemyEntity, EnemyProjectileSpawn } from '../entities/EnemyEntity';
 import { ResulCharacter } from '../entities/ResulCharacter';
 import { ActiveSynergies, PlayerStats, SpellId } from '../types/game';
 
 interface PlayerProjectile {
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
   velocity: THREE.Vector3;
   damage: number;
   isCrit: boolean;
@@ -16,22 +16,27 @@ interface PlayerProjectile {
   pierce: number;
   hitIds: Set<string>;
   homing: boolean;
+  trailTimer: number;
 }
 
 interface EnemyProjectile {
-  mesh: THREE.Mesh;
+  mesh: THREE.Group;
   velocity: THREE.Vector3;
   damage: number;
   life: number;
+  color: number;
+  trailTimer: number;
 }
 
 interface MeteorObject {
   mesh: THREE.Group;
+  warningMesh: THREE.Mesh;
   target: THREE.Vector3;
   damage: number;
   radius: number;
   speed: number;
   isCrit: boolean;
+  trailTimer: number;
 }
 
 interface BlackHoleObject {
@@ -48,9 +53,21 @@ interface GroundZoneEffect {
   radius: number;
   life: number;
   maxLife: number;
-  kind: 'apocalypse' | 'time_rift' | 'frost_ground' | 'boss_warning';
+  kind: 'apocalypse' | 'time_rift' | 'frost_ground' | 'scorch_decal';
   tickTimer: number;
   damagePerTick: number;
+}
+
+interface ActiveTelegraph {
+  group: THREE.Group;
+  fillMesh: THREE.Mesh;
+  center: THREE.Vector3;
+  radius: number;
+  elapsed: number;
+  delay: number;
+  damage: number;
+  color: number;
+  kind: BossTelegraphAttack['kind'];
 }
 
 interface BurstParticle {
@@ -77,6 +94,7 @@ export class SpellSystem {
   private meteors: MeteorObject[] = [];
   private blackHoles: BlackHoleObject[] = [];
   private zones: GroundZoneEffect[] = [];
+  private telegraphs: ActiveTelegraph[] = [];
   private particles: BurstParticle[] = [];
   private lightningLines: { line: THREE.Line; life: number }[] = [];
 
@@ -94,7 +112,6 @@ export class SpellSystem {
     divine_annihilation: 0,
   };
 
-  // Divine Annihilation channel state
   private divineChannelTimer = 0;
   private divineSigilGroup: THREE.Group | null = null;
   private divineDamagePending = 0;
@@ -142,7 +159,6 @@ export class SpellSystem {
         : Math.max(0.4, def.cooldown * (1 - cdr));
     this.cooldowns[spellId] = cd;
 
-    // Face aim direction
     const toAim = new THREE.Vector3(aimPoint.x - resul.position.x, 0, aimPoint.z - resul.position.z);
     if (toAim.lengthSq() > 0.05) {
       toAim.normalize();
@@ -168,6 +184,7 @@ export class SpellSystem {
     switch (spellId) {
       case 'arcane_bolt': {
         const count = 1 + synergies.arcaneBoltSplit;
+        this.spawnHitBurst(staffTip, 0xc084fc, 4);
         for (let i = 0; i < count; i++) {
           const spread = (i - (count - 1) / 2) * 0.16;
           const dir = toAim.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), spread);
@@ -179,20 +196,20 @@ export class SpellSystem {
 
       case 'shadow_strike': {
         const { dmg, isCrit } = calcDmg(def.damageMultiplier, true, false);
-        this.spawnWaveSlash(resul.position, toAim, 0x9333ea);
+        this.spawnWaveSlash(resul.position, toAim, 0xa855f7);
+        this.sceneMgr.triggerShake(0.22, 0.15);
         let hitAny = false;
         for (const e of enemies) {
           if (e.isDead) continue;
           const toE = e.position.clone().sub(resul.position);
           const dist = toE.length();
-          if (dist < 11) {
+          if (dist < 11.5) {
             toE.y = 0;
             toE.normalize();
-            if (toE.dot(toAim) > 0.35 || dist < 3.2) {
+            if (toE.dot(toAim) > 0.32 || dist < 3.4) {
               const bossMult = e.def.tier === 'boss' || e.def.isDragon ? 1 + stats.bossDamage / 100 : 1;
-              const finalDmg = Math.round(dmg * bossMult);
-              cb.onDamageEnemy(e, finalDmg, isCrit, 'shadow');
-              this.spawnHitBurst(e.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 0x9333ea, 10);
+              cb.onDamageEnemy(e, Math.round(dmg * bossMult), isCrit, 'shadow');
+              this.spawnHitBurst(e.position.clone().add(new THREE.Vector3(0, 1.5, 0)), 0xc026d3, 12);
               hitAny = true;
             }
           }
@@ -210,13 +227,14 @@ export class SpellSystem {
 
       case 'frost_nova': {
         const { dmg, isCrit } = calcDmg(def.damageMultiplier, true, true);
-        this.spawnShockwaveRing(resul.position, 11.5, 0x67e8f9);
-        this.sceneMgr.triggerShake(0.35, 0.25);
+        this.spawnShockwaveRing(resul.position, 11.5, 0x38bdf8);
+        this.spawnShockwaveRing(resul.position, 7.5, 0xe0f2fe);
+        this.sceneMgr.triggerShake(0.32, 0.22);
 
-        // Ice spike ring
-        for (let i = 0; i < 12; i++) {
-          const a = (i / 12) * Math.PI * 2;
-          const p = resul.position.clone().add(new THREE.Vector3(Math.cos(a) * 5.5, 0.8, Math.sin(a) * 5.5));
+        for (let i = 0; i < 14; i++) {
+          const a = (i / 14) * Math.PI * 2;
+          const dist = 4.2 + (i % 2) * 2.2;
+          const p = resul.position.clone().add(new THREE.Vector3(Math.cos(a) * dist, 0.2, Math.sin(a) * dist));
           this.spawnIceSpike(p);
         }
 
@@ -240,12 +258,13 @@ export class SpellSystem {
         const targetPos = this.findClosestTargetPos(resul.position, aimPoint, enemies, 22);
         const { dmg, isCrit } = calcDmg(def.damageMultiplier, true, true);
         this.spawnFlamePillar(targetPos);
-        this.spawnShockwaveRing(targetPos, 8.5, 0xfb923c);
-        this.sceneMgr.triggerShake(0.42, 0.25);
+        this.spawnShockwaveRing(targetPos, 8.8, 0xf97316);
+        this.spawnGroundZone(targetPos, 6.2, 2.5, 'scorch_decal', 0);
+        this.sceneMgr.triggerShake(0.4, 0.25);
 
         for (const e of enemies) {
           if (e.isDead) continue;
-          if (e.position.distanceTo(targetPos) <= 8.5) {
+          if (e.position.distanceTo(targetPos) <= 8.8) {
             const bossMult = e.def.tier === 'boss' || e.def.isDragon ? 1 + stats.bossDamage / 100 : 1;
             cb.onDamageEnemy(e, Math.round(dmg * bossMult), isCrit, 'fire');
             if (synergies.fireBurn) e.applyBurn(Math.round(dmg * 0.35), 4.0);
@@ -262,7 +281,7 @@ export class SpellSystem {
         for (let i = 0; i < count; i++) {
           const offset = new THREE.Vector3((Math.random() - 0.5) * 14, 0, (Math.random() - 0.5) * 14);
           const target = center.clone().add(offset);
-          this.spawnMeteor(target, Math.round(dmg * 0.72), 6.5 * scale, scale, isCrit, i * 0.14);
+          this.spawnMeteor(target, Math.round(dmg * 0.72), 6.5 * scale, scale, isCrit, i * 0.16);
         }
         this.sceneMgr.triggerShake(0.4, 0.3);
         break;
@@ -277,8 +296,7 @@ export class SpellSystem {
 
       case 'dragons_wrath': {
         const { dmg, isCrit } = calcDmg(def.damageMultiplier, true, true);
-        this.sceneMgr.triggerShake(0.55, 0.35);
-        // Launch sweeping fire dragon cone wave
+        this.sceneMgr.triggerShake(0.5, 0.32);
         for (let i = -2; i <= 2; i++) {
           const dir = toAim.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), i * 0.14);
           this.spawnBolt(staffTip, dir, 28, Math.round(dmg * 0.68), isCrit, 0xf97316, 4, false);
@@ -291,7 +309,7 @@ export class SpellSystem {
         const center = this.findClosestTargetPos(resul.position, aimPoint, enemies, 28);
         const { dmg } = calcDmg(def.damageMultiplier, true, true);
         this.spawnGroundZone(center, 13.5, 4.5, 'apocalypse', Math.round(dmg * 0.55));
-        this.sceneMgr.triggerShake(0.65, 0.45);
+        this.sceneMgr.triggerShake(0.6, 0.4);
         break;
       }
 
@@ -312,7 +330,7 @@ export class SpellSystem {
         this.divineChannelTimer = 1.45;
         this.divineDamagePending = dmg;
         this.startDivineChannel(resul);
-        this.sceneMgr.triggerShake(0.45, 1.4);
+        this.sceneMgr.triggerShake(0.4, 1.35);
         break;
       }
     }
@@ -321,21 +339,81 @@ export class SpellSystem {
   }
 
   public spawnEnemyProjectile(spec: EnemyProjectileSpawn): void {
-    const mat = new THREE.MeshBasicMaterial({ color: spec.color });
-    const mesh = new THREE.Mesh(new THREE.SphereGeometry(0.42, 8, 8), mat);
-    mesh.position.copy(spec.origin);
-    this.scene.add(mesh);
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.SphereGeometry(0.36, 10, 10),
+      new THREE.MeshBasicMaterial({ color: 0xfff7ed }),
+    );
+    const shell = new THREE.Mesh(
+      new THREE.SphereGeometry(0.58, 10, 10),
+      new THREE.MeshBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    group.add(core, shell);
+    group.position.copy(spec.origin);
+    this.scene.add(group);
 
     const vel = spec.target.clone().sub(spec.origin).normalize().multiplyScalar(spec.speed);
-    this.enemyProjectiles.push({ mesh, velocity: vel, damage: spec.damage, life: 3.2 });
+    this.enemyProjectiles.push({ mesh: group, velocity: vel, damage: spec.damage, life: 3.4, color: spec.color, trailTimer: 0 });
+  }
+
+  public spawnBossTelegraph(spec: BossTelegraphAttack): void {
+    const group = new THREE.Group();
+    group.position.set(spec.center.x, spec.center.y + 0.18, spec.center.z);
+
+    const outer = new THREE.Mesh(
+      new THREE.RingGeometry(spec.radius * 0.88, spec.radius, 40),
+      new THREE.MeshBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    outer.rotation.x = -Math.PI / 2;
+
+    const fillMesh = new THREE.Mesh(
+      new THREE.CircleGeometry(spec.radius, 36),
+      new THREE.MeshBasicMaterial({
+        color: spec.color,
+        transparent: true,
+        opacity: 0.28,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      }),
+    );
+    fillMesh.rotation.x = -Math.PI / 2;
+    fillMesh.scale.setScalar(0.05);
+
+    group.add(outer, fillMesh);
+    this.scene.add(group);
+
+    this.telegraphs.push({
+      group,
+      fillMesh,
+      center: spec.center.clone(),
+      radius: spec.radius,
+      elapsed: 0,
+      delay: spec.delay,
+      damage: spec.damage,
+      color: spec.color,
+      kind: spec.kind,
+    });
   }
 
   public triggerBossAoE(boss: EnemyEntity, cb: CombatCallbacks, playerPos: THREE.Vector3): void {
     const color = boss.def.accentColor;
-    this.spawnShockwaveRing(boss.position, 12, color);
-    this.sceneMgr.triggerShake(0.6, 0.4);
-    if (playerPos.distanceTo(boss.position) <= 11.5) {
-      cb.onDamagePlayer(Math.round(boss.damage * 1.35));
+    this.spawnShockwaveRing(boss.position, 11.5, color);
+    this.sceneMgr.triggerShake(0.55, 0.35);
+    if (playerPos.distanceTo(boss.position) <= 11.0) {
+      cb.onDamagePlayer(Math.round(boss.damage * 1.25));
     }
   }
 
@@ -381,23 +459,39 @@ export class SpellSystem {
     pierce: number,
     homing: boolean,
   ): void {
-    const mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(0.32, 10, 10),
-      new THREE.MeshBasicMaterial({ color }),
+    const group = new THREE.Group();
+    const core = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.24, 1),
+      new THREE.MeshBasicMaterial({ color: 0xf8fafc }),
     );
-    mesh.position.copy(origin);
-    this.scene.add(mesh);
+    const aura = new THREE.Mesh(
+      new THREE.SphereGeometry(0.42, 10, 10),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.72,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.48, 0.045, 6, 18),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85 }),
+    );
+    group.add(core, aura, ring);
+    group.position.copy(origin);
+    this.scene.add(group);
 
     this.projectiles.push({
-      mesh,
+      mesh: group,
       velocity: dir.clone().normalize().multiplyScalar(speed),
       damage,
       isCrit,
-      life: 1.8,
+      life: 1.85,
       color,
       pierce,
       hitIds: new Set(),
       homing,
+      trailTimer: 0,
     });
   }
 
@@ -414,9 +508,8 @@ export class SpellSystem {
   ): void {
     const hitSet = new Set<string>();
     let currentOrigin = staffTip.clone();
-    let searchPos = playerPos.clone().addScaledVector(aimDir, 8);
+    const searchPos = playerPos.clone().addScaledVector(aimDir, 8);
 
-    // First find nearest enemy in front of Resul
     let currentTarget: EnemyEntity | null = null;
     let bestDist = 26;
     for (const e of enemies) {
@@ -432,14 +525,14 @@ export class SpellSystem {
       hitSet.add(currentTarget.id);
       const targetCenter = currentTarget.position.clone().add(new THREE.Vector3(0, 1.5, 0));
       this.spawnLightningBoltMesh(currentOrigin, targetCenter, 0x38bdf8);
-      this.spawnHitBurst(targetCenter, 0x38bdf8, 8);
+      this.spawnLightningBoltMesh(currentOrigin, targetCenter, 0xe0f2fe);
+      this.spawnHitBurst(targetCenter, 0x38bdf8, 9);
 
       const bossMult =
         currentTarget.def.tier === 'boss' || currentTarget.def.isDragon ? 1 + stats.bossDamage / 100 : 1;
       cb.onDamageEnemy(currentTarget, Math.round(dmg * Math.pow(0.9, jump) * bossMult), isCrit, 'lightning');
 
       currentOrigin = targetCenter;
-      // Find next nearest enemy
       let nextTarget: EnemyEntity | null = null;
       let nextDist = 14;
       for (const e of enemies) {
@@ -456,14 +549,14 @@ export class SpellSystem {
 
   private spawnLightningBoltMesh(from: THREE.Vector3, to: THREE.Vector3, color: number): void {
     const pts: THREE.Vector3[] = [];
-    const segs = 8;
+    const segs = 10;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const p = new THREE.Vector3().lerpVectors(from, to, t);
       if (i > 0 && i < segs) {
-        p.x += (Math.random() - 0.5) * 1.4;
+        p.x += (Math.random() - 0.5) * 1.3;
         p.y += (Math.random() - 0.5) * 1.1;
-        p.z += (Math.random() - 0.5) * 1.4;
+        p.z += (Math.random() - 0.5) * 1.3;
       }
       pts.push(p);
     }
@@ -471,16 +564,16 @@ export class SpellSystem {
     const mat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 1 });
     const line = new THREE.Line(geo, mat);
     this.scene.add(line);
-    this.lightningLines.push({ line, life: 0.22 });
+    this.lightningLines.push({ line, life: 0.25 });
   }
 
   private spawnWaveSlash(origin: THREE.Vector3, dir: THREE.Vector3, color: number): void {
-    const arcGeo = new THREE.RingGeometry(1.5, 4.2, 20, 1, -Math.PI * 0.45, Math.PI * 0.9);
+    const arcGeo = new THREE.RingGeometry(1.5, 4.4, 24, 1, -Math.PI * 0.45, Math.PI * 0.9);
     arcGeo.rotateX(-Math.PI / 2);
     const arcMat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.92,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
@@ -490,15 +583,15 @@ export class SpellSystem {
     this.scene.add(mesh);
     this.particles.push({
       mesh,
-      velocity: dir.clone().multiplyScalar(18),
-      life: 0.35,
-      maxLife: 0.35,
-      expandRate: 2.5,
+      velocity: dir.clone().multiplyScalar(19),
+      life: 0.36,
+      maxLife: 0.36,
+      expandRate: 2.6,
     });
   }
 
   private spawnShockwaveRing(pos: THREE.Vector3, maxRadius: number, color: number): void {
-    const geo = new THREE.RingGeometry(0.6, 1.2, 32);
+    const geo = new THREE.RingGeometry(0.65, 1.25, 36);
     geo.rotateX(-Math.PI / 2);
     const mat = new THREE.MeshBasicMaterial({
       color,
@@ -506,64 +599,67 @@ export class SpellSystem {
       opacity: 0.9,
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.position.set(pos.x, pos.y + 0.35, pos.z);
+    mesh.position.set(pos.x, pos.y + 0.32, pos.z);
     this.scene.add(mesh);
     this.particles.push({
       mesh,
       velocity: new THREE.Vector3(),
-      life: 0.42,
-      maxLife: 0.42,
-      expandRate: maxRadius * 2.1,
+      life: 0.44,
+      maxLife: 0.44,
+      expandRate: maxRadius * 2.0,
     });
   }
 
   private spawnIceSpike(pos: THREE.Vector3): void {
     const mesh = new THREE.Mesh(
-      new THREE.ConeGeometry(0.42, 2.2, 5),
-      new THREE.MeshBasicMaterial({ color: 0x67e8f9, transparent: true, opacity: 0.85 }),
+      new THREE.ConeGeometry(0.45, 2.5, 6),
+      new THREE.MeshBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.85 }),
     );
     mesh.position.copy(pos);
+    mesh.rotation.set((Math.random() - 0.5) * 0.35, Math.random() * Math.PI, (Math.random() - 0.5) * 0.35);
     this.scene.add(mesh);
     this.particles.push({
       mesh,
-      velocity: new THREE.Vector3(0, 1.5, 0),
-      life: 0.65,
-      maxLife: 0.65,
+      velocity: new THREE.Vector3(0, 1.8, 0),
+      life: 0.7,
+      maxLife: 0.7,
     });
   }
 
   private spawnFlamePillar(pos: THREE.Vector3): void {
     const mesh = new THREE.Mesh(
-      new THREE.CylinderGeometry(1.4, 2.6, 8, 12, 1, true),
+      new THREE.CylinderGeometry(1.3, 2.6, 8.5, 14, 1, true),
       new THREE.MeshBasicMaterial({
         color: 0xf97316,
         transparent: true,
         opacity: 0.85,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
+        depthWrite: false,
       }),
     );
-    mesh.position.set(pos.x, pos.y + 4, pos.z);
+    mesh.position.set(pos.x, pos.y + 4.2, pos.z);
     this.scene.add(mesh);
     this.particles.push({
       mesh,
-      velocity: new THREE.Vector3(0, 3.0, 0),
+      velocity: new THREE.Vector3(0, 3.2, 0),
       life: 0.55,
       maxLife: 0.55,
-      expandRate: 3.5,
+      expandRate: 3.4,
     });
     this.spawnHitBurst(pos.clone().add(new THREE.Vector3(0, 1.5, 0)), 0xfb923c, 16);
   }
 
   private spawnDragonBreathVFX(origin: THREE.Vector3, dir: THREE.Vector3): void {
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 20; i++) {
       const spreadDir = dir
         .clone()
         .applyAxisAngle(new THREE.Vector3(0, 1, 0), (Math.random() - 0.5) * 0.65);
       const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.45 + Math.random() * 0.4, 6, 6),
+        new THREE.SphereGeometry(0.42 + Math.random() * 0.35, 6, 6),
         new THREE.MeshBasicMaterial({
           color: i % 2 === 0 ? 0xf97316 : 0xfacc15,
           transparent: true,
@@ -593,15 +689,16 @@ export class SpellSystem {
   ): void {
     const group = new THREE.Group();
     const rock = new THREE.Mesh(
-      new THREE.DodecahedronGeometry(1.1 * scale, 0),
+      new THREE.DodecahedronGeometry(1.15 * scale, 1),
       new THREE.MeshStandardMaterial({
         color: 0x450a0a,
         emissive: 0xf97316,
-        emissiveIntensity: 2.5,
+        emissiveIntensity: 2.2,
+        roughness: 0.6,
       }),
     );
     const halo = new THREE.Mesh(
-      new THREE.SphereGeometry(1.5 * scale, 10, 10),
+      new THREE.SphereGeometry(1.55 * scale, 10, 10),
       new THREE.MeshBasicMaterial({
         color: 0xfb923c,
         transparent: true,
@@ -614,7 +711,22 @@ export class SpellSystem {
     group.position.set(target.x + 8, target.y + startHeight, target.z - 6);
     this.scene.add(group);
 
-    this.meteors.push({ mesh: group, target, damage, radius, speed: 36, isCrit });
+    // Ground target warning sigil
+    const warningMesh = new THREE.Mesh(
+      new THREE.RingGeometry(radius * 0.85, radius, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xf97316,
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    warningMesh.rotation.x = -Math.PI / 2;
+    warningMesh.position.set(target.x, target.y + 0.18, target.z);
+    this.scene.add(warningMesh);
+
+    this.meteors.push({ mesh: group, warningMesh, target, damage, radius, speed: 36, isCrit, trailTimer: 0 });
   }
 
   private spawnBlackHole(center: THREE.Vector3, damagePerTick: number): void {
@@ -622,20 +734,31 @@ export class SpellSystem {
     group.position.set(center.x, center.y + 2.2, center.z);
 
     const core = new THREE.Mesh(
-      new THREE.SphereGeometry(1.35, 16, 16),
+      new THREE.SphereGeometry(1.35, 18, 18),
       new THREE.MeshBasicMaterial({ color: 0x05020d }),
     );
     const rim = new THREE.Mesh(
-      new THREE.TorusGeometry(2.6, 0.28, 10, 32),
+      new THREE.TorusGeometry(2.6, 0.28, 10, 36),
       new THREE.MeshBasicMaterial({
         color: 0xa855f7,
         transparent: true,
-        opacity: 0.85,
+        opacity: 0.88,
         blending: THREE.AdditiveBlending,
       }),
     );
     rim.rotation.x = Math.PI * 0.4;
-    group.add(core, rim);
+    const outerDisk = new THREE.Mesh(
+      new THREE.RingGeometry(2.2, 4.4, 36),
+      new THREE.MeshBasicMaterial({
+        color: 0x7e22ce,
+        transparent: true,
+        opacity: 0.45,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    outerDisk.rotation.x = Math.PI * 0.45;
+    group.add(core, rim, outerDisk);
     this.scene.add(group);
 
     this.blackHoles.push({
@@ -655,17 +778,26 @@ export class SpellSystem {
     damagePerTick: number,
   ): void {
     const group = new THREE.Group();
-    group.position.set(center.x, center.y + 0.25, center.z);
+    group.position.set(center.x, center.y + 0.22, center.z);
 
-    const color = kind === 'apocalypse' ? 0xef4444 : kind === 'time_rift' ? 0x2dd4bf : 0x67e8f9;
+    const color =
+      kind === 'apocalypse'
+        ? 0xef4444
+        : kind === 'time_rift'
+          ? 0x2dd4bf
+          : kind === 'scorch_decal'
+            ? 0xf97316
+            : 0x67e8f9;
+
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(radius * 0.88, radius, 40),
       new THREE.MeshBasicMaterial({
         color,
         transparent: true,
-        opacity: 0.85,
+        opacity: kind === 'scorch_decal' ? 0.45 : 0.82,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
+        depthWrite: false,
       }),
     );
     ring.rotation.x = -Math.PI / 2;
@@ -674,11 +806,12 @@ export class SpellSystem {
     const fill = new THREE.Mesh(
       new THREE.CircleGeometry(radius, 36),
       new THREE.MeshBasicMaterial({
-        color,
+        color: kind === 'scorch_decal' ? 0x291109 : color,
         transparent: true,
-        opacity: 0.22,
+        opacity: kind === 'scorch_decal' ? 0.55 : 0.2,
         side: THREE.DoubleSide,
-        blending: THREE.AdditiveBlending,
+        blending: kind === 'scorch_decal' ? THREE.NormalBlending : THREE.AdditiveBlending,
+        depthWrite: false,
       }),
     );
     fill.rotation.x = -Math.PI / 2;
@@ -748,7 +881,7 @@ export class SpellSystem {
   public spawnHitBurst(pos: THREE.Vector3, color: number, count: number): void {
     for (let i = 0; i < count; i++) {
       const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.16, 6, 6),
+        new THREE.SphereGeometry(0.15, 6, 6),
         new THREE.MeshBasicMaterial({
           color,
           transparent: true,
@@ -759,12 +892,32 @@ export class SpellSystem {
       mesh.position.copy(pos);
       this.scene.add(mesh);
       const vel = new THREE.Vector3(
-        (Math.random() - 0.5) * 12,
-        Math.random() * 8 + 1,
-        (Math.random() - 0.5) * 12,
+        (Math.random() - 0.5) * 11,
+        Math.random() * 7 + 1,
+        (Math.random() - 0.5) * 11,
       );
-      this.particles.push({ mesh, velocity: vel, life: 0.42, maxLife: 0.42 });
+      this.particles.push({ mesh, velocity: vel, life: 0.4, maxLife: 0.4 });
     }
+  }
+
+  private spawnTrailMote(pos: THREE.Vector3, color: number, radius = 0.16): void {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 5, 5),
+      new THREE.MeshBasicMaterial({
+        color,
+        transparent: true,
+        opacity: 0.7,
+        blending: THREE.AdditiveBlending,
+      }),
+    );
+    mesh.position.copy(pos);
+    this.scene.add(mesh);
+    this.particles.push({
+      mesh,
+      velocity: new THREE.Vector3((Math.random() - 0.5) * 1.2, 0.8, (Math.random() - 0.5) * 1.2),
+      life: 0.25,
+      maxLife: 0.25,
+    });
   }
 
   public update(
@@ -776,12 +929,32 @@ export class SpellSystem {
     synergies: ActiveSynergies,
     cb: CombatCallbacks,
   ): void {
-    // Decrement cooldowns
     (Object.keys(this.cooldowns) as SpellId[]).forEach((k) => {
       if (this.cooldowns[k] > 0) this.cooldowns[k] = Math.max(0, this.cooldowns[k] - dt);
     });
 
-    // Divine Annihilation levitation & detonation
+    // Telegraphed Boss / Dragon Ground Attacks
+    for (let i = this.telegraphs.length - 1; i >= 0; i--) {
+      const t = this.telegraphs[i];
+      t.elapsed += dt;
+      const pct = Math.min(1, t.elapsed / t.delay);
+      t.fillMesh.scale.setScalar(0.08 + 0.92 * pct);
+      if (t.elapsed >= t.delay) {
+        this.spawnShockwaveRing(t.center, t.radius, t.color);
+        this.spawnHitBurst(t.center.clone().add(new THREE.Vector3(0, 1.2, 0)), t.color, 18);
+        this.spawnGroundZone(t.center, t.radius * 0.75, 2.2, 'scorch_decal', 0);
+        this.sceneMgr.triggerShake(0.65, 0.35);
+        this.audio.playSpell(t.kind === 'wing_slam' ? 'shadow' : 'fire');
+
+        if (!resul.isDead && resul.position.distanceTo(t.center) <= t.radius) {
+          cb.onDamagePlayer(t.damage);
+        }
+        this.scene.remove(t.group);
+        this.telegraphs.splice(i, 1);
+      }
+    }
+
+    // Divine Annihilation channel
     if (this.divineChannelTimer > 0) {
       this.divineChannelTimer -= dt;
       resul.levitateHeight = THREE.MathUtils.lerp(resul.levitateHeight, 5.2, dt * 4);
@@ -795,11 +968,10 @@ export class SpellSystem {
           this.scene.remove(this.divineSigilGroup);
           this.divineSigilGroup = null;
         }
-        // Massive Cataclysmic Annihilation Explosion!
         this.spawnShockwaveRing(resul.position, 26, 0xfde047);
         this.spawnShockwaveRing(resul.position, 20, 0xc084fc);
         this.spawnFlamePillar(resul.position);
-        this.sceneMgr.triggerShake(1.3, 0.7);
+        this.sceneMgr.triggerShake(1.2, 0.65);
         this.audio.playSpell('divine');
         for (const e of enemies) {
           if (!e.isDead && e.position.distanceTo(resul.position) <= 26) {
@@ -812,10 +984,18 @@ export class SpellSystem {
       resul.levitateHeight = THREE.MathUtils.lerp(resul.levitateHeight, 0, dt * 8);
     }
 
-    // Player Projectiles
+    // Player Projectiles with ribbon trails
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= dt;
+      p.trailTimer += dt;
+      p.mesh.rotation.z += dt * 10;
+      p.mesh.rotation.x += dt * 6;
+
+      if (p.trailTimer >= 0.028) {
+        p.trailTimer = 0;
+        this.spawnTrailMote(p.mesh.position, p.color, 0.14);
+      }
 
       if (p.homing && enemies.length > 0) {
         let nearest: EnemyEntity | null = null;
@@ -844,13 +1024,14 @@ export class SpellSystem {
       let remove = p.life <= 0;
       for (const e of enemies) {
         if (e.isDead || p.hitIds.has(e.id)) continue;
-        const hitRadius = 1.6 * e.def.scale;
-        const center = e.position.clone().add(new THREE.Vector3(0, 1.2 * e.def.scale, 0));
+        const hitRadius = 1.65 * e.def.scale;
+        const center = e.position.clone().add(new THREE.Vector3(0, 1.25 * e.def.scale, 0));
         if (p.mesh.position.distanceTo(center) <= hitRadius) {
           p.hitIds.add(e.id);
           const bossMult = e.def.tier === 'boss' || e.def.isDragon ? 1 + stats.bossDamage / 100 : 1;
           cb.onDamageEnemy(e, Math.round(p.damage * bossMult), p.isCrit, 'arcane');
-          this.spawnHitBurst(p.mesh.position, p.color, 7);
+          this.spawnHitBurst(p.mesh.position, p.color, 9);
+          this.spawnShockwaveRing(p.mesh.position, 2.2, p.color);
           p.pierce--;
           if (p.pierce <= 0) {
             remove = true;
@@ -869,12 +1050,17 @@ export class SpellSystem {
     for (let i = this.enemyProjectiles.length - 1; i >= 0; i--) {
       const ep = this.enemyProjectiles[i];
       ep.life -= dt;
+      ep.trailTimer += dt;
+      if (ep.trailTimer >= 0.04) {
+        ep.trailTimer = 0;
+        this.spawnTrailMote(ep.mesh.position, ep.color, 0.18);
+      }
       ep.mesh.position.addScaledVector(ep.velocity, dt);
       const playerCenter = resul.position.clone().add(new THREE.Vector3(0, 1.3, 0));
       let remove = ep.life <= 0;
-      if (!resul.isDead && ep.mesh.position.distanceTo(playerCenter) < 1.3) {
+      if (!resul.isDead && ep.mesh.position.distanceTo(playerCenter) < 1.35) {
         cb.onDamagePlayer(ep.damage);
-        this.spawnHitBurst(ep.mesh.position, 0xef4444, 6);
+        this.spawnHitBurst(ep.mesh.position, ep.color, 8);
         remove = true;
       }
       if (remove) {
@@ -888,9 +1074,15 @@ export class SpellSystem {
       const m = this.meteors[i];
       const dir = m.target.clone().sub(m.mesh.position);
       const dist = dir.length();
+      m.trailTimer += dt;
+      if (m.trailTimer >= 0.03) {
+        m.trailTimer = 0;
+        this.spawnTrailMote(m.mesh.position, 0xf97316, 0.45);
+      }
       if (dist <= 1.2) {
         this.spawnShockwaveRing(m.target, m.radius, 0xef4444);
-        this.spawnHitBurst(m.target.clone().add(new THREE.Vector3(0, 1, 0)), 0xf97316, 14);
+        this.spawnGroundZone(m.target, m.radius * 0.7, 3.0, 'scorch_decal', 0);
+        this.spawnHitBurst(m.target.clone().add(new THREE.Vector3(0, 1, 0)), 0xf97316, 16);
         this.sceneMgr.triggerShake(0.45, 0.25);
         this.audio.playSpell('fire');
 
@@ -902,6 +1094,7 @@ export class SpellSystem {
           }
         }
         this.scene.remove(m.mesh);
+        this.scene.remove(m.warningMesh);
         this.meteors.splice(i, 1);
       } else {
         m.mesh.position.addScaledVector(dir.normalize(), m.speed * dt);
@@ -910,20 +1103,20 @@ export class SpellSystem {
       }
     }
 
-    // Black Holes (gravitational pull + crush + drain synergy)
+    // Black Holes
     for (let i = this.blackHoles.length - 1; i >= 0; i--) {
       const bh = this.blackHoles[i];
       bh.life -= dt;
       bh.tickTimer += dt;
       bh.group.rotation.y += dt * 5;
 
-      const pullRadius = 15;
+      const pullRadius = 15.5;
       for (const e of enemies) {
         if (e.isDead) continue;
         const d = e.position.distanceTo(bh.position);
         if (d < pullRadius && d > 1.2) {
           const pull = bh.position.clone().sub(e.position).normalize();
-          const pullStrength = e.def.tier === 'boss' ? 2.5 : 8.5;
+          const pullStrength = e.def.tier === 'boss' ? 2.8 : 9.0;
           e.position.addScaledVector(pull, pullStrength * dt);
         }
       }
@@ -943,20 +1136,22 @@ export class SpellSystem {
       }
 
       if (bh.life <= 0) {
-        this.spawnShockwaveRing(bh.position, 11, 0xa855f7);
+        this.spawnShockwaveRing(bh.position, 11.5, 0xa855f7);
         this.scene.remove(bh.group);
         this.blackHoles.splice(i, 1);
       }
     }
 
-    // Ground Zone Effects (Apocalypse, Time Rift, Frost Ground)
+    // Ground Zone Effects
     for (let i = this.zones.length - 1; i >= 0; i--) {
       const z = this.zones[i];
       z.life -= dt;
       z.tickTimer += dt;
-      z.group.rotation.y += dt * (z.kind === 'time_rift' ? 0.8 : 1.5);
+      if (z.kind !== 'scorch_decal') {
+        z.group.rotation.y += dt * (z.kind === 'time_rift' ? 0.8 : 1.5);
+      }
 
-      if (z.tickTimer >= 0.6) {
+      if (z.tickTimer >= 0.6 && z.kind !== 'scorch_decal') {
         z.tickTimer = 0;
         for (const e of enemies) {
           if (e.isDead) continue;
@@ -984,14 +1179,14 @@ export class SpellSystem {
     for (let i = this.lightningLines.length - 1; i >= 0; i--) {
       const l = this.lightningLines[i];
       l.life -= dt;
-      (l.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, l.life / 0.22);
+      (l.line.material as THREE.LineBasicMaterial).opacity = Math.max(0, l.life / 0.25);
       if (l.life <= 0) {
         this.scene.remove(l.line);
         this.lightningLines.splice(i, 1);
       }
     }
 
-    // Burst Particles & Rings
+    // Particles
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const pt = this.particles[i];
       pt.life -= dt;

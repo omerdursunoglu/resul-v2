@@ -4,6 +4,7 @@ import { CombatCallbacks, SpellSystem } from './combat/SpellSystem';
 import { BIOMES, STRUCTURE_DEFS } from './data/enemies';
 import { generateItem, rollRarity } from './data/items';
 import { SPELLS } from './data/spells';
+import { AssetManager } from './engine/AssetManager';
 import { SceneManager } from './engine/SceneManager';
 import { EnemyEntity } from './entities/EnemyEntity';
 import { ResulCharacter } from './entities/ResulCharacter';
@@ -19,11 +20,11 @@ import { WorldBuilder } from './world/WorldBuilder';
 export class Game {
   private sceneMgr: SceneManager;
   private audio: AudioEngine;
-  private world: WorldBuilder;
-  private resul: ResulCharacter;
+  private world: WorldBuilder | null = null;
+  private resul: ResulCharacter | null = null;
   private spells: SpellSystem;
   private waves: WaveManager;
-  private structures: DefenseStructures;
+  private structures: DefenseStructures | null = null;
   private loot: LootSystem;
   private prog: ProgressionSystem;
   private net: MultiplayerPrep;
@@ -44,15 +45,13 @@ export class Game {
   private elapsed = 0;
   private gameOver = false;
   private lastBiomeId: BiomeId = 'sanctuary';
+  private ready = false;
 
   constructor(canvas: HTMLCanvasElement) {
     this.sceneMgr = new SceneManager(canvas);
     this.audio = new AudioEngine();
-    this.world = new WorldBuilder(this.sceneMgr.scene);
-    this.resul = new ResulCharacter(this.sceneMgr.scene);
     this.spells = new SpellSystem(this.sceneMgr, this.audio);
     this.waves = new WaveManager();
-    this.structures = new DefenseStructures(this.sceneMgr.scene);
     this.loot = new LootSystem(this.sceneMgr.scene);
     this.prog = new ProgressionSystem();
     this.net = new MultiplayerPrep();
@@ -65,7 +64,7 @@ export class Game {
       onUpgradeCore: () => this.upgradeCore(),
       onEquipItem: (itemId) => {
         if (this.prog.equipItem(itemId)) {
-          this.resul.applyEvolutionAndEquipment(this.prog.level, this.prog.equipped);
+          this.resul?.applyEvolutionAndEquipment(this.prog.level, this.prog.equipped);
           this.audio.playLoot();
         }
       },
@@ -80,20 +79,38 @@ export class Game {
       onUpgradeStructure: (id) => this.upgradeStructure(id),
       onTeleportBiome: (b) => this.teleportToBiome(b),
       onToggleMute: () => this.audio.setMuted(!this.audio.isMuted()),
+      onSetVolume: (v) => this.audio.setVolume(v),
+      onSetQuality: (q) => this.sceneMgr.setQuality(q),
       onRestartGame: () => this.restartGame(),
+      onUiClick: () => this.audio.playUiClick(),
     });
+
+    this.bindInput(canvas);
+    void this.initAssets();
+    this.animate();
+  }
+
+  private async initAssets(): Promise<void> {
+    await AssetManager.preloadAll((pct) => {
+      this.hud.setLoadProgress(pct, false);
+    });
+
+    this.world = new WorldBuilder(this.sceneMgr.scene);
+    this.resul = new ResulCharacter(this.sceneMgr.scene);
+    this.resul.onFootstep = () => this.audio.playFootstep();
+    this.structures = new DefenseStructures(this.sceneMgr.scene);
 
     this.resul.applyEvolutionAndEquipment(this.prog.level, this.prog.equipped);
     this.waves.populateOpenWorldBiomes(this.enemies, this.world, this.sceneMgr.scene);
 
-    this.bindInput(canvas);
-    this.animate();
+    this.ready = true;
+    this.hud.setLoadProgress(100, true);
   }
 
   private onStartGame(): void {
+    if (!this.ready || !this.structures) return;
     this.audio.init();
-    this.hud.addToast('Welcome, Resul! Defend the Sanctuary Core from the coming waves.', '#c084fc');
-    // Build one starter Arcane Defense Tower to showcase defense mechanics right away
+    this.hud.addToast('Hoş geldin, Resul! Sanctuary Core’u gelen dalgalara karşı savun.', '#c084fc');
     if (this.structures.structures.length === 0) {
       this.structures.buildStructure('defense_tower');
     }
@@ -101,6 +118,7 @@ export class Game {
   }
 
   private restartGame(): void {
+    if (!this.world || !this.resul || !this.structures) return;
     for (const e of this.enemies) e.dispose(this.sceneMgr.scene);
     this.enemies = [];
     this.structures.clear();
@@ -117,12 +135,12 @@ export class Game {
 
     this.structures.buildStructure('defense_tower');
     this.waves.populateOpenWorldBiomes(this.enemies, this.world, this.sceneMgr.scene);
-    this.hud.addToast('Sanctuary restored. Rise again, Resul!', '#fde047');
+    this.hud.addToast('Sanctuary yenilendi. Tekrar yüksel, Resul!', '#fde047');
   }
 
   private bindInput(canvas: HTMLCanvasElement): void {
     window.addEventListener('keydown', (e) => {
-      if (!this.hud.started) return;
+      if (!this.hud.started || !this.resul || !this.structures) return;
       const code = e.code;
       this.keys.add(code);
 
@@ -141,12 +159,20 @@ export class Game {
         this.hud.toggleModal('skills', this.prog, this.structures);
         return;
       }
+      if (code === 'KeyJ') {
+        this.hud.toggleModal('quests', this.prog, this.structures);
+        return;
+      }
       if (code === 'KeyB') {
         this.hud.toggleModal('build', this.prog, this.structures);
         return;
       }
       if (code === 'KeyM') {
         this.hud.toggleModal('world', this.prog, this.structures);
+        return;
+      }
+      if (code === 'KeyO') {
+        this.hud.toggleModal('settings', this.prog, this.structures);
         return;
       }
       if (code === 'KeyN') {
@@ -164,7 +190,6 @@ export class Game {
         this.resul.triggerDodge(dir);
       }
 
-      // 11 Spells Keybinds
       const spellMap: Record<string, SpellId> = {
         Digit1: 'arcane_bolt',
         Digit2: 'shadow_strike',
@@ -211,27 +236,28 @@ export class Game {
       this.mouseNdc.x = (e.clientX / window.innerWidth) * 2 - 1;
       this.mouseNdc.y = -(e.clientY / window.innerHeight) * 2 + 1;
 
-      if (this.isRightDragging) {
+      if (this.isRightDragging && this.resul) {
         const dx = e.clientX - this.lastMouseX;
         const dy = e.clientY - this.lastMouseY;
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
         this.resul.camYaw -= dx * 0.0065;
-        this.resul.camPitch = THREE.MathUtils.clamp(this.resul.camPitch + dy * 0.005, 0.12, 1.15);
+        this.resul.camPitch = THREE.MathUtils.clamp(this.resul.camPitch + dy * 0.005, 0.12, 1.08);
       }
     });
 
     canvas.addEventListener(
       'wheel',
       (e) => {
-        if (!this.hud.started) return;
-        this.resul.camDistance = THREE.MathUtils.clamp(this.resul.camDistance + e.deltaY * 0.01, 6.5, 24);
+        if (!this.hud.started || !this.resul) return;
+        this.resul.camDistance = THREE.MathUtils.clamp(this.resul.camDistance + e.deltaY * 0.01, 5.5, 22);
       },
       { passive: true },
     );
   }
 
   private getAimWorldPoint(): THREE.Vector3 {
+    if (!this.resul) return new THREE.Vector3();
     this.raycaster.setFromCamera(this.mouseNdc, this.sceneMgr.camera);
     const hit = new THREE.Vector3();
     this.groundPlane.constant = -this.resul.position.y;
@@ -241,6 +267,7 @@ export class Game {
   }
 
   private computeMoveInputDir(): THREE.Vector3 {
+    if (!this.resul) return new THREE.Vector3();
     let fwd = 0;
     let right = 0;
     if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) fwd += 1;
@@ -259,6 +286,7 @@ export class Game {
     return {
       onDamageEnemy: (enemy, dmg, isCrit, element) => this.applyDamageToEnemy(enemy, dmg, isCrit, element),
       onHealPlayer: (hp, mana) => {
+        if (!this.resul) return;
         const st = this.prog.getComputedStats();
         if (hp > 0) {
           this.prog.hp = Math.min(st.maxHp, this.prog.hp + hp);
@@ -276,13 +304,13 @@ export class Game {
   }
 
   private tryCastSpell(spellId: SpellId): void {
-    if (!this.hud.started || this.gameOver || this.hud.activeModal !== 'none') return;
+    if (!this.hud.started || this.gameOver || this.hud.activeModal !== 'none' || !this.resul) return;
     const stats = this.prog.getComputedStats();
     const aim = this.getAimWorldPoint();
     const def = SPELLS.find((s) => s.id === spellId);
 
     if (def && this.prog.level < def.unlockLevel) {
-      this.hud.addToast(`${def.name} unlocks at Level ${def.unlockLevel}!`, '#94a3b8');
+      this.hud.addToast(`${def.name} yeteneği Level ${def.unlockLevel}’de açılır!`, '#94a3b8');
       return;
     }
 
@@ -310,13 +338,11 @@ export class Game {
     const died = enemy.takeDamage(dmg);
     this.audio.playHit(isCrit);
 
-    // Lifesteal
     if (stats.lifesteal > 0) {
       const heal = Math.max(1, Math.round((dmg * stats.lifesteal) / 100));
       this.prog.hp = Math.min(stats.maxHp, this.prog.hp + heal);
     }
 
-    // Critical explosion synergy
     if (isCrit && this.prog.synergies.critExplosion && element !== 'arcane') {
       this.spells.triggerSecondaryCritExplosion(
         enemy.position.clone(),
@@ -343,12 +369,15 @@ export class Game {
     const isDragon = Boolean(enemy.def.isDragon);
     const completedQuests = this.prog.recordKill(isBoss, isDragon);
 
+    if (isBoss || isDragon) {
+      this.resul?.triggerVictory();
+    }
+
     for (const qName of completedQuests) {
-      this.hud.addToast(`Quest Completed: ${qName}!`, '#4ade80');
+      this.hud.addToast(`Görev Tamamlandı: ${qName}!`, '#4ade80');
       this.audio.playLevelUp();
     }
 
-    // Materials & XP
     this.prog.materials.essence += enemy.def.essenceReward;
     if (Math.random() < 0.35 || enemy.def.tier === 'elite') {
       this.prog.materials.darkStone += enemy.def.tier === 'elite' ? 2 : 1;
@@ -360,8 +389,7 @@ export class Game {
       this.prog.materials.dragonScale += isBoss ? 3 : 1;
     }
 
-    // Loot Drop
-    const dropChance = isBoss || isDragon ? 1.0 : enemy.def.tier === 'elite' ? 0.65 : 0.22;
+    const dropChance = isBoss || isDragon ? 1.0 : enemy.def.tier === 'elite' ? 0.65 : 0.24;
     if (Math.random() < dropChance) {
       const minRarity = isBoss ? 'Legendary' : isDragon ? 'Epic' : undefined;
       const rarity = rollRarity(this.prog.level * 1.2, minRarity);
@@ -369,19 +397,18 @@ export class Game {
       this.loot.spawnDrop(item, enemy.position.clone());
     }
 
-    // XP & Level-Up Roguelike Modal
     const leveledUp = this.prog.addXp(enemy.def.xpReward);
     if (leveledUp) {
       this.audio.playLevelUp();
-      this.resul.applyEvolutionAndEquipment(this.prog.level, this.prog.equipped);
-      this.hud.addToast(`LEVEL UP! Resul reached Level ${this.prog.level}!`, '#fde047');
+      this.resul?.applyEvolutionAndEquipment(this.prog.level, this.prog.equipped);
+      this.hud.addToast(`LEVEL ATLADIN! Resul Level ${this.prog.level} oldu!`, '#fde047');
       const choices = this.prog.rollRoguelikeChoices();
       this.hud.openRoguelikeModal(choices);
     }
   }
 
   private damagePlayer(rawDmg: number): void {
-    if (this.resul.isDead || this.resul.invulnerableTimer > 0) return;
+    if (!this.resul || this.resul.isDead || this.resul.invulnerableTimer > 0) return;
     const stats = this.prog.getComputedStats();
     const mitigated = Math.max(2, Math.round(rawDmg * (100 / (100 + stats.armor * 2))));
     this.prog.hp = Math.max(0, this.prog.hp - mitigated);
@@ -394,12 +421,12 @@ export class Game {
     );
     if (this.prog.hp <= 0) {
       this.resul.triggerDeath();
-      this.hud.addToast('Resul has fallen! Respawning at Sanctuary Core...', '#ef4444');
+      this.hud.addToast('Resul düştü! Sanctuary Core’da yeniden diriliyor...', '#ef4444');
     }
   }
 
   private damageCore(dmg: number): void {
-    if (this.gameOver) return;
+    if (this.gameOver || !this.world) return;
     const destroyed = this.world.damageCore(dmg);
     if (destroyed) {
       this.gameOver = true;
@@ -409,31 +436,33 @@ export class Game {
   }
 
   private healCore(): void {
+    if (!this.world) return;
     if (this.prog.materials.essence < 30) {
-      this.hud.addToast('Need 30 Essence to heal Sanctuary Core.', '#ef4444');
+      this.hud.addToast('Sanctuary Core’u iyileştirmek için 30 Essence gerekli.', '#ef4444');
       return;
     }
     this.prog.materials.essence -= 30;
     this.world.healCore(450);
     this.audio.playLoot();
-    this.hud.addToast('Sanctuary Core restored +450 HP!', '#34d399');
+    this.hud.addToast('Sanctuary Core +450 HP iyileştirildi!', '#34d399');
   }
 
   private upgradeCore(): void {
+    if (!this.world) return;
     if (this.prog.materials.essence < 80 || this.prog.materials.arcaneCrystal < 2) {
-      this.hud.addToast('Need 80 Essence & 2 Crystals to upgrade Core.', '#ef4444');
+      this.hud.addToast('Yükseltme için 80 Essence ve 2 Kristal gerekli.', '#ef4444');
       return;
     }
     this.prog.materials.essence -= 80;
     this.prog.materials.arcaneCrystal -= 2;
     this.world.upgradeCore();
     this.audio.playLevelUp();
-    this.hud.addToast(`Sanctuary Core upgraded to Tier ${this.world.getCoreLevel()}!`, '#38bdf8');
+    this.hud.addToast(`Sanctuary Core Tier ${this.world.getCoreLevel()} seviyesine yükseltildi!`, '#38bdf8');
   }
 
   private forceNextWave(): void {
     if (this.waves.waveActive) {
-      this.hud.addToast('Current wave is still active!', '#94a3b8');
+      this.hud.addToast('Mevcut Wave hâlâ devam ediyor!', '#94a3b8');
       return;
     }
     const info = this.waves.startNextWave();
@@ -442,31 +471,32 @@ export class Game {
 
   private handleWaveStarted(info: ReturnType<WaveManager['startNextWave']>): void {
     if (info.isDragonRaid) {
-      this.hud.showBossBanner(`WAVE ${info.wave}: DRAGON RAID!`, 'Five Ancient Dragons Descend Upon Sanctuary');
+      this.hud.showBossBanner(`WAVE ${info.wave}: EJDERHA BASKINI!`, 'Beş Kadim Ejderha Sanctuary Üzerine İniyor');
       this.audio.playDragonRoar();
     } else if (info.isBoss) {
-      this.hud.showBossBanner(`WAVE ${info.wave}: OVERLORD SIEGE`, 'A Colossal Boss Approaches the Citadel');
+      this.hud.showBossBanner(`WAVE ${info.wave}: BOSS KUŞATMASI`, 'Devasa Bir Lord Kaleye Yaklaşıyor');
       this.audio.playDragonRoar();
     } else if (info.isMiniBoss) {
-      this.hud.showBossBanner(`WAVE ${info.wave}: MINI-BOSS ASSAULT`, 'An Elite Commander Leads the Horde');
+      this.hud.showBossBanner(`WAVE ${info.wave}: ELİT KOMUTAN SALDIRISI`, 'Güçlü Bir Mini-Boss Sürüye Öncülük Ediyor');
     } else {
-      this.hud.addToast(`Wave ${info.wave} has begun! Protect the Sanctuary Core!`, '#f59e0b');
+      this.hud.addToast(`Wave ${info.wave} başladı! Sanctuary Core’u savun!`, '#f59e0b');
     }
 
     if (info.wave > 1) {
       const completed = this.prog.recordWaveCleared(info.wave - 1);
       for (const qn of completed) {
-        this.hud.addToast(`Quest Completed: ${qn}!`, '#4ade80');
+        this.hud.addToast(`Görev Tamamlandı: ${qn}!`, '#4ade80');
       }
     }
   }
 
   private pickRoguelike(u: RoguelikeUpgrade): void {
     this.prog.applyRoguelikeChoice(u);
-    this.hud.addToast(`Ascension Chosen: ${u.title}`, '#fde047');
+    this.hud.addToast(`Yükseliş Seçildi: ${u.title}`, '#fde047');
   }
 
   private buildStructure(type: StructureType): void {
+    if (!this.structures) return;
     const def = STRUCTURE_DEFS.find((d) => d.type === type);
     if (!def) return;
     if (
@@ -474,7 +504,7 @@ export class Game {
       this.prog.materials.darkStone < def.stoneCost ||
       this.prog.materials.arcaneCrystal < def.crystalCost
     ) {
-      this.hud.addToast('Insufficient materials!', '#ef4444');
+      this.hud.addToast('Yetersiz materyal!', '#ef4444');
       return;
     }
     this.prog.materials.essence -= def.essenceCost;
@@ -483,35 +513,41 @@ export class Game {
 
     this.structures.buildStructure(type);
     this.audio.playLevelUp();
-    this.hud.addToast(`Constructed ${def.name} around Sanctuary!`, '#38bdf8');
+    this.hud.addToast(`Sanctuary çevresine ${def.name} inşa edildi!`, '#38bdf8');
   }
 
   private upgradeStructure(id: string): void {
+    if (!this.structures) return;
     const st = this.structures.structures.find((s) => s.id === id);
     if (!st) return;
     const cost = st.level * 50;
     if (this.prog.materials.essence < cost) {
-      this.hud.addToast('Insufficient Essence!', '#ef4444');
+      this.hud.addToast('Yetersiz Essence!', '#ef4444');
       return;
     }
     if (this.structures.upgradeStructure(id)) {
       this.prog.materials.essence -= cost;
       this.audio.playLevelUp();
-      this.hud.addToast(`${st.def.name} upgraded to Tier ${st.level}!`, '#fde047');
+      this.hud.addToast(`${st.def.name} Tier ${st.level}’e yükseltildi!`, '#fde047');
     }
   }
 
   private teleportToBiome(target: BiomeId | 'sanctuary'): void {
+    if (!this.resul || !this.world) return;
     if (target === 'sanctuary') {
-      this.resul.position.set(0, 0, 14);
-      this.hud.addToast('Teleported to Sanctuary Citadel.', '#c084fc');
+      this.resul.position.set(0, this.world.getHeightAt(0, 14), 14);
+      this.hud.addToast('Sanctuary Kalesi’ne ışınlanıldı.', '#c084fc');
       return;
     }
     const biome = BIOMES.find((b) => b.id === target);
     if (!biome) return;
+    const landing = this.world.getSafeBiomeLanding(biome);
+    this.resul.position.copy(landing);
+    // Face Resul toward biome center arena
     const center = this.world.getBiomeCenter(biome);
-    this.resul.position.set(center.x, center.y, center.z);
-    this.hud.addToast(`Entered ${biome.name} (${biome.trName})!`, `#${biome.accentColor.toString(16).padStart(6, '0')}`);
+    this.resul.yaw = Math.atan2(center.x - landing.x, center.z - landing.z);
+    this.resul.camYaw = this.resul.yaw;
+    this.hud.addToast(`${biome.name} (${biome.trName}) bölgesine girildi!`, `#${biome.accentColor.toString(16).padStart(6, '0')}`);
   }
 
   private animate = (): void => {
@@ -519,8 +555,14 @@ export class Game {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
 
+    if (!this.ready || !this.world || !this.resul || !this.structures) {
+      this.sceneMgr.camera.position.set(Math.sin(this.elapsed * 0.2) * 30, 15, Math.cos(this.elapsed * 0.2) * 30);
+      this.sceneMgr.camera.lookAt(0, 5, 0);
+      this.sceneMgr.render();
+      return;
+    }
+
     if (!this.hud.started) {
-      // Gentle orbital camera preview around Sanctuary Core on title screen
       this.world.update(this.elapsed);
       this.sceneMgr.camera.position.set(
         Math.sin(this.elapsed * 0.18) * 32,
@@ -537,7 +579,6 @@ export class Game {
     const stats = this.prog.getComputedStats();
 
     if (!paused) {
-      // Continuous Mana & slight HP regen
       this.prog.mana = Math.min(stats.maxMana, this.prog.mana + stats.manaRegen * dt);
       if (!this.resul.isDead) {
         this.prog.hp = Math.min(stats.maxHp, this.prog.hp + 1.5 * dt);
@@ -547,21 +588,21 @@ export class Game {
         this.tryCastSpell('arcane_bolt');
       }
 
-      // Resul movement & animations
       const moveDir = this.hud.activeModal === 'none' ? this.computeMoveInputDir() : new THREE.Vector3();
+      const sprintHeld = this.keys.has('ControlLeft') || this.keys.has('AltLeft');
       this.resul.update(
         dt,
         this.elapsed,
         moveDir,
         stats.moveSpeed,
-        (x, z) => this.world.getHeightAt(x, z),
+        sprintHeld,
+        (x, z) => this.world!.getHeightAt(x, z),
         () => {
           this.prog.hp = stats.maxHp;
           this.prog.mana = stats.maxMana;
         },
       );
 
-      // Wave Manager
       this.waves.update(
         dt,
         this.enemies,
@@ -569,19 +610,24 @@ export class Game {
         this.sceneMgr.scene,
         (info) => this.handleWaveStarted(info),
         (boss) => {
-          this.hud.showBossBanner(boss.def.name, 'Approaching Sanctuary Core!');
+          this.hud.showBossBanner(boss.def.name, 'Sanctuary Core’a Yaklaşıyor!');
           this.audio.playDragonRoar();
         },
       );
 
-      // Enemies AI & Combat
       const corePos = new THREE.Vector3(0, 0, 0);
       const cb = this.getCombatCallbacks();
-      let bossPresent = false;
+      let bossEngaged = false;
 
       for (let i = this.enemies.length - 1; i >= 0; i--) {
         const e = this.enemies[i];
-        if (!e.isDead && (e.def.tier === 'boss' || e.def.isDragon)) bossPresent = true;
+        if (
+          !e.isDead &&
+          (e.def.tier === 'boss' || e.def.isDragon) &&
+          (e.position.distanceTo(this.resul.position) < 55 || e.position.distanceTo(corePos) < 42)
+        ) {
+          bossEngaged = true;
+        }
 
         const keep = e.update(
           dt,
@@ -589,12 +635,13 @@ export class Game {
           this.resul.position,
           this.resul.isDead,
           corePos,
-          (x, z) => this.world.getHeightAt(x, z),
+          (x, z) => this.world!.getHeightAt(x, z),
           {
             onDamagePlayer: (d) => this.damagePlayer(d),
             onDamageCore: (d) => this.damageCore(d),
             onSpawnProjectile: (spec) => this.spells.spawnEnemyProjectile(spec),
-            onBossSpecial: (b) => this.spells.triggerBossAoE(b, cb, this.resul.position),
+            onBossSpecial: (b) => this.spells.triggerBossAoE(b, cb, this.resul!.position),
+            onBossTelegraph: (spec) => this.spells.spawnBossTelegraph(spec),
             onBurnTick: (target, bd) => {
               this.hud.spawnDamageNumber(
                 target.position.clone().add(new THREE.Vector3(0, 2, 0)),
@@ -611,41 +658,41 @@ export class Game {
         }
       }
 
-      this.audio.setBossMusic(bossPresent);
+      this.audio.setBossMusic(bossEngaged);
 
-      // Defense Structures
       this.structures.update(dt, this.elapsed, this.enemies, this.resul.position, {
         onDamageEnemy: (e, d) => this.applyDamageToEnemy(e, d, false, 'arcane'),
-        onHealCore: (amt) => this.world.healCore(amt),
+        onHealCore: (amt) => this.world!.healCore(amt),
         onRestorePlayer: (hp, mana) => {
           this.prog.hp = Math.min(stats.maxHp, this.prog.hp + hp);
           this.prog.mana = Math.min(stats.maxMana, this.prog.mana + mana);
         },
       });
 
-      // Spells & Particles
       this.spells.update(dt, this.elapsed, this.resul, this.enemies, stats, this.prog.synergies, cb);
 
-      // Loot drops
       this.loot.update(dt, this.elapsed, this.resul.position, (item) => {
         this.prog.inventory.push(item);
         this.audio.playLoot();
-        this.hud.addToast(`Looted [${item.rarity}] ${item.name}`, item.colorHex);
+        this.hud.addToast(`Ganimet: [${item.rarity}] ${item.name}`, item.colorHex);
       });
 
-      // Biome detection & atmospheric fog tinting
       const currentBiome = this.world.getBiomeAt(this.resul.position.x, this.resul.position.z);
       const biomeId = currentBiome?.id ?? 'sanctuary';
       if (biomeId !== this.lastBiomeId) {
         this.lastBiomeId = biomeId;
         this.hud.addToast(
-          currentBiome ? `Entering ${currentBiome.name} (${currentBiome.trName})` : 'Returned to Sanctuary Citadel',
+          currentBiome ? `${currentBiome.name} (${currentBiome.trName}) bölgesine girildi` : 'Sanctuary Kalesi’ne dönüldü',
           currentBiome ? `#${currentBiome.accentColor.toString(16).padStart(6, '0')}` : '#c084fc',
         );
       }
-      this.sceneMgr.setAtmosphereTint(currentBiome?.fogColor ?? 0x0b0816, currentBiome ? 0.6 : 0.55);
+      this.sceneMgr.setAtmosphereTint(
+        currentBiome?.fogColor ?? 0x1b1530,
+        currentBiome ? 0.40 : 0.36,
+        currentBiome ? currentBiome.fogColor : 0x46254a,
+      );
+      this.audio.updateSpatialEnvironment(biomeId, Math.hypot(this.resul.position.x, this.resul.position.z));
 
-      // Phase 10 Multiplayer Snapshot Tick
       this.net.updateSync(dt, {
         position: {
           x: this.resul.position.x,
@@ -663,13 +710,17 @@ export class Game {
       });
     }
 
-    // Always update camera, world animations & HUD
     this.world.update(this.elapsed);
-    this.resul.updateCamera(this.sceneMgr.camera, dt, (x, z) => this.world.getHeightAt(x, z));
+    this.resul.updateCamera(
+      this.sceneMgr.camera,
+      dt,
+      (x, z) => this.world!.getHeightAt(x, z),
+      this.world.cameraObstacles,
+    );
     this.sceneMgr.update(dt, this.elapsed, this.resul.position);
 
     const biomeObj = this.world.getBiomeAt(this.resul.position.x, this.resul.position.z);
-    const biomeLabel = biomeObj ? `${biomeObj.name} (${biomeObj.trName})` : 'Sanctuary Citadel';
+    const biomeLabel = biomeObj ? `${biomeObj.name} (${biomeObj.trName})` : 'Sanctuary Kalesi';
 
     this.hud.update(
       dt,

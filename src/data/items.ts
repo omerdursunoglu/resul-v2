@@ -19,30 +19,30 @@ const RARITY_MULTIPLIER: Record<Rarity, number> = {
 };
 
 const SLOT_BASE_NAMES: Record<EquipSlot, string[]> = {
-  staff: ['Shadowspire Staff', 'Voidweaver Rod', 'Runebound Scepter', 'Abyssal Greatstaff', 'Soulfire Conduit'],
-  armor: ['Nightveil Vestments', 'Obsidian Battleplate', 'Arcane Shroud', 'Runeforged Robes', 'Dreadwarden Cuirass'],
-  ring: ['Signet of Twilight', 'Band of Echoes', 'Abyssal Loop', 'Ring of Frozen Stars', 'Infernal Seal'],
-  necklace: ['Pendant of Sanctuary', 'Heartstone Amulet', 'Choker of Whispers', 'Dragonfang Torc', 'Voidcore Locket'],
-  gloves: ['Grips of the Magus', 'Shadowweave Gauntlets', 'Runic Handwraps', 'Emberforged Grips', 'Frostborn Gloves'],
-  cloak: ['Mantle of Darkness', 'Wraithwing Cloak', 'Astral Cape', 'Cinderveil Shroud', 'Voidwalker Mantle'],
-  talisman: ['Sigil of Eternity', 'Bloodmoon Idol', 'Sanctuary Charm', 'Stormcaller Totem', 'Eye of Abyss'],
+  staff: ['Gölge Kulesi Asası', 'Hiçlik Dokuyan Asa', 'Rünlü Asa', 'Kadim Büyük Asa', 'Ruh Ateşi Asası'],
+  armor: ['Gece Örtüsü Cübbesi', 'Obsidyen Savaş Zırhı', 'Arcane Zırh', 'Rün İşlemeli Cübbe', 'Karanlık Muhafız Zırhı'],
+  ring: ['Alacakaranlık Yüzüğü', 'Yankı Halkası', 'Hiçlik Mührü', 'Buzul Yıldız Yüzüğü', 'Cehennem Mührü'],
+  necklace: ['Sanctuary Kolyesi', 'Kalptaşı Tılsımı', 'Fısıltı Gerdanlığı', 'Ejder Dişi Kolye', 'Hiçlik Çekirdeği'],
+  gloves: ['Büyücü Eldiveni', 'Gölgedoku Eldiven', 'Rünlü Kolçak', 'Köz Dövmesi Eldiven', 'Buzdoğumu Eldiven'],
+  cloak: ['Karanlık Pelerini', 'Tayf Kanadı Pelerin', 'Astral Pelerin', 'Kül Örtüsü', 'Hiçlik Yürüyüşü Pelerini'],
+  talisman: ['Ebediyet Mührü', 'Kanlı Ay İdolü', 'Sanctuary Tılsımı', 'Fırtına Totemi', 'Hiçliğin Gözü'],
 };
 
 const PREFIXES: Record<Rarity, string[]> = {
-  Common: ['Worn', 'Apprentice', 'Dusk'],
-  Uncommon: ['Tempered', 'Mystic', 'Runed'],
-  Rare: ['Arcane', 'Dread', 'Sovereign'],
-  Epic: ['Abyssal', 'Dragonforged', 'Cataclysmic'],
-  Legendary: ['Eternal', 'Godslayer', 'Archmage'],
-  Mythic: ['Transcendent', 'Primordial', 'Celestial Doom'],
+  Common: ['Eski', 'Çırak', 'Alacakaranlık'],
+  Uncommon: ['Dövülmüş', 'Mistik', 'Rünlü'],
+  Rare: ['Arcane', 'Korkunç', 'Hükümdar'],
+  Epic: ['Hiçlik', 'Ejderha Dövmesi', 'Yıkıcı'],
+  Legendary: ['Ebedi', 'Tanrıkıran', 'Başbüyücü'],
+  Mythic: ['Aşkın', 'Ezeli', 'Kozmik Kıyamet'],
 };
 
 const SPECIAL_EFFECTS = [
-  { id: 'arcane_split', description: 'Arcane Bolt splits into +2 extra bolts on cast' },
-  { id: 'lightning_extra', description: 'Lightning Chain arcs to +2 additional targets' },
-  { id: 'frost_ground', description: 'Frost Nova leaves chilling frost ground for 4s' },
-  { id: 'crit_boom', description: 'Critical hits trigger a secondary Arcane shockwave' },
-  { id: 'fire_linger', description: 'Fire spells scorch enemies for extra burn damage' },
+  { id: 'arcane_split', description: 'Arcane Bolt atışta +2 ek ok saçar' },
+  { id: 'lightning_extra', description: 'Lightning Chain +2 ek hedefe sıçrar' },
+  { id: 'frost_ground', description: 'Frost Nova 4sn buzlu zemin bırakır' },
+  { id: 'crit_boom', description: 'Crit vuruşlar ikincil Arcane şok dalgası tetikler' },
+  { id: 'fire_linger', description: 'Ateş büyüleri düşmanları ekstra yakar' },
 ];
 
 const STAT_POOL: Array<{ stat: keyof PlayerStats; base: number }> = [
@@ -139,7 +139,7 @@ export function createStarterItems(): Partial<Record<EquipSlot, GameItem>> {
   return {
     staff: {
       id: 'starter_staff',
-      name: 'Initiate Dusk Staff',
+      name: 'Çırak Alacakaranlık Asası',
       slot: 'staff',
       rarity: 'Uncommon',
       levelReq: 1,
@@ -151,7 +151,7 @@ export function createStarterItems(): Partial<Record<EquipSlot, GameItem>> {
     },
     armor: {
       id: 'starter_armor',
-      name: 'Void-Woven Dark Vestments',
+      name: 'Hiçlik Dokuması Karanlık Cübbe',
       slot: 'armor',
       rarity: 'Uncommon',
       levelReq: 1,
@@ -163,7 +163,7 @@ export function createStarterItems(): Partial<Record<EquipSlot, GameItem>> {
     },
     cloak: {
       id: 'starter_cloak',
-      name: 'Shadowmage Cloak',
+      name: 'Gölge Büyücüsü Pelerini',
       slot: 'cloak',
       rarity: 'Common',
       levelReq: 1,

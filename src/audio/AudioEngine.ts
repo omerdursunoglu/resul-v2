@@ -1,14 +1,21 @@
+import { BiomeId } from '../types/game';
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private musicGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private envGain: GainNode | null = null;
+  private lavaGain: GainNode | null = null;
+  private coreHumGain: GainNode | null = null;
+
   private muted = false;
   private musicStarted = false;
   private bossMode = false;
   private ambientOsc1: OscillatorNode | null = null;
   private ambientOsc2: OscillatorNode | null = null;
   private bossInterval: number | null = null;
+  private volume = 0.45;
 
   public init(): void {
     if (this.ctx) {
@@ -17,34 +24,65 @@ export class AudioEngine {
       }
       return;
     }
-    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     if (!AudioCtx) return;
 
     this.ctx = new AudioCtx();
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = 0.45;
+    this.masterGain.gain.value = this.muted ? 0 : this.volume;
     this.masterGain.connect(this.ctx.destination);
 
     this.musicGain = this.ctx.createGain();
-    this.musicGain.gain.value = 0.25;
+    this.musicGain.gain.value = 0.22;
     this.musicGain.connect(this.masterGain);
 
     this.sfxGain = this.ctx.createGain();
-    this.sfxGain.gain.value = 0.7;
+    this.sfxGain.gain.value = 0.72;
     this.sfxGain.connect(this.masterGain);
 
+    this.envGain = this.ctx.createGain();
+    this.envGain.gain.value = 0.18;
+    this.envGain.connect(this.masterGain);
+
     this.startAmbientMusic();
+    this.startEnvironmentalBeds();
   }
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.45, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.05);
     }
+  }
+
+  public setVolume(v: number): void {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.05);
+    }
+  }
+
+  public getVolume(): number {
+    return this.volume;
   }
 
   public isMuted(): boolean {
     return this.muted;
+  }
+
+  public updateSpatialEnvironment(biomeId: BiomeId, distToCore: number): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    if (this.coreHumGain) {
+      const coreMix = Math.max(0, 1 - distToCore / 38) * 0.24;
+      this.coreHumGain.gain.setTargetAtTime(coreMix, now, 0.3);
+    }
+    if (this.lavaGain) {
+      const lavaMix = biomeId === 'infernal_lands' || biomeId === 'dragon_valley' ? 0.35 : 0.03;
+      this.lavaGain.gain.setTargetAtTime(lavaMix, now, 0.4);
+    }
   }
 
   public setBossMusic(active: boolean): void {
@@ -53,9 +91,9 @@ export class AudioEngine {
     if (!this.ctx || !this.musicGain) return;
 
     if (active) {
-      this.musicGain.gain.setTargetAtTime(0.36, this.ctx.currentTime, 0.5);
+      this.musicGain.gain.setTargetAtTime(0.34, this.ctx.currentTime, 0.5);
       if (this.ambientOsc2) {
-        this.ambientOsc2.frequency.setTargetAtTime(82.41, this.ctx.currentTime, 0.4); // E2 tension
+        this.ambientOsc2.frequency.setTargetAtTime(82.41, this.ctx.currentTime, 0.4);
       }
       if (!this.bossInterval) {
         this.bossInterval = window.setInterval(() => {
@@ -67,7 +105,7 @@ export class AudioEngine {
     } else {
       this.musicGain.gain.setTargetAtTime(0.22, this.ctx.currentTime, 0.8);
       if (this.ambientOsc2) {
-        this.ambientOsc2.frequency.setTargetAtTime(73.42, this.ctx.currentTime, 0.6); // D2
+        this.ambientOsc2.frequency.setTargetAtTime(73.42, this.ctx.currentTime, 0.6);
       }
       if (this.bossInterval) {
         clearInterval(this.bossInterval);
@@ -85,33 +123,81 @@ export class AudioEngine {
     filter.frequency.value = 340;
     filter.connect(this.musicGain);
 
-    // Deep dark fantasy pad (D1 + D2 fifths)
     const osc1 = this.ctx.createOscillator();
     osc1.type = 'sawtooth';
-    osc1.frequency.value = 55.0; // A1
+    osc1.frequency.value = 55.0;
     const g1 = this.ctx.createGain();
-    g1.gain.value = 0.28;
+    g1.gain.value = 0.24;
     osc1.connect(g1).connect(filter);
     osc1.start();
 
     const osc2 = this.ctx.createOscillator();
     osc2.type = 'triangle';
-    osc2.frequency.value = 73.42; // D2
+    osc2.frequency.value = 73.42;
     const g2 = this.ctx.createGain();
-    g2.gain.value = 0.35;
+    g2.gain.value = 0.34;
     osc2.connect(g2).connect(filter);
     osc2.start();
 
-    // Slow LFO modulating filter cutoff for eerie breathing atmosphere
     const lfo = this.ctx.createOscillator();
     lfo.frequency.value = 0.14;
     const lfoGain = this.ctx.createGain();
-    lfoGain.gain.value = 130;
+    lfoGain.gain.value = 120;
     lfo.connect(lfoGain).connect(filter.frequency);
     lfo.start();
 
     this.ambientOsc1 = osc1;
     this.ambientOsc2 = osc2;
+  }
+
+  private startEnvironmentalBeds(): void {
+    if (!this.ctx || !this.envGain) return;
+
+    // Loopable pink-ish wind + volcanic noise buffer
+    const sr = this.ctx.sampleRate;
+    const len = sr * 2;
+    const buf = this.ctx.createBuffer(1, len, sr);
+    const data = buf.getChannelData(0);
+    let last = 0;
+    for (let i = 0; i < len; i++) {
+      const white = Math.random() * 2 - 1;
+      last = (last + 0.03 * white) / 1.03;
+      data[i] = last * 2.5;
+    }
+
+    // Wind stream
+    const windSrc = this.ctx.createBufferSource();
+    windSrc.buffer = buf;
+    windSrc.loop = true;
+    const windFilter = this.ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 420;
+    windFilter.Q.value = 0.8;
+    const windGain = this.ctx.createGain();
+    windGain.gain.value = 0.16;
+    windSrc.connect(windFilter).connect(windGain).connect(this.envGain);
+    windSrc.start();
+
+    // Volcanic lava rumble
+    const lavaSrc = this.ctx.createBufferSource();
+    lavaSrc.buffer = buf;
+    lavaSrc.loop = true;
+    const lavaFilter = this.ctx.createBiquadFilter();
+    lavaFilter.type = 'lowpass';
+    lavaFilter.frequency.value = 180;
+    this.lavaGain = this.ctx.createGain();
+    this.lavaGain.gain.value = 0.04;
+    lavaSrc.connect(lavaFilter).connect(this.lavaGain).connect(this.envGain);
+    lavaSrc.start();
+
+    // Sanctuary Core crystalline harmonic hum
+    const coreOsc = this.ctx.createOscillator();
+    coreOsc.type = 'sine';
+    coreOsc.frequency.value = 220;
+    this.coreHumGain = this.ctx.createGain();
+    this.coreHumGain.gain.value = 0.12;
+    coreOsc.connect(this.coreHumGain).connect(this.envGain);
+    coreOsc.start();
   }
 
   private playWarDrum(): void {
@@ -127,6 +213,26 @@ export class AudioEngine {
     osc.connect(gain).connect(this.musicGain);
     osc.start(now);
     osc.stop(now + 0.3);
+  }
+
+  public playFootstep(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    this.playNoiseBurst(0.055, 320 + Math.random() * 140, 0.065);
+  }
+
+  public playUiClick(): void {
+    if (!this.ctx || !this.sfxGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(420, now + 0.05);
+    g.gain.setValueAtTime(0.07, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.connect(g).connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.065);
   }
 
   public playSpell(element: string): void {
@@ -197,7 +303,6 @@ export class AudioEngine {
       });
       this.playNoiseBurst(0.8, 900, 0.3);
     } else {
-      // shadow
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       osc.type = 'sawtooth';

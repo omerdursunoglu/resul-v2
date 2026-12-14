@@ -40,25 +40,33 @@ export class WaveManager {
       ).length;
 
       if (existingInBiome < 5) {
+        const safeLanding = world.getSafeBiomeLanding(biome);
         const needed = 5 - existingInBiome;
         for (let i = 0; i < needed; i++) {
           const arch =
             biome.ambientCreatures[Math.floor(Math.random() * biome.ambientCreatures.length)];
-          const angle = Math.random() * Math.PI * 2;
-          const dist = 10 + Math.random() * 28;
-          const x = center.x + Math.cos(angle) * dist;
-          const z = center.z + Math.sin(angle) * dist;
+          let x = center.x;
+          let z = center.z;
+          for (let tries = 0; tries < 6; tries++) {
+            const angle = Math.random() * Math.PI * 2;
+            const dist = 14 + Math.random() * 26;
+            x = center.x + Math.cos(angle) * dist;
+            z = center.z + Math.sin(angle) * dist;
+            if (Math.hypot(x - safeLanding.x, z - safeLanding.z) >= 22) break;
+          }
           const pos = new THREE.Vector3(x, world.getHeightAt(x, z), z);
           enemies.push(new EnemyEntity(arch, pos, 1 + Math.max(0, this.currentWave - 1) * 0.12, false, scene));
         }
       }
 
-      // Ensure region boss exists if none in biome
+      // Ensure region boss exists inside the biome arena (kept away from safe landing dais!)
       const hasRegionBoss = enemies.some(
         (e) => !e.isDead && e.def.archetype === biome.regionBoss && e.position.distanceTo(center) < 65,
       );
-      if (!hasRegionBoss && Math.random() < 0.35) {
-        const pos = new THREE.Vector3(center.x, world.getHeightAt(center.x, center.z), center.z);
+      if (!hasRegionBoss && Math.random() < 0.45) {
+        const bx = center.x + 8;
+        const bz = center.z + 16;
+        const pos = new THREE.Vector3(bx, world.getHeightAt(bx, bz), bz);
         enemies.push(new EnemyEntity(biome.regionBoss, pos, 1 + this.currentWave * 0.15, false, scene));
       }
     }

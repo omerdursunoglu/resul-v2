@@ -12,7 +12,7 @@ export const SPELLS: SpellDefinition[] = [
     element: 'arcane',
     unlockLevel: 1,
     color: '#a855f7',
-    description: 'Fires a high-velocity arcane energy bolt with homing curve and violet shockburst.',
+    description: 'Hedefe kilitlenen yüksek hızlı Arcane enerji oku fırlatır ve çarpma anında şok patlaması oluşturur.',
   },
   {
     id: 'shadow_strike',
@@ -25,7 +25,7 @@ export const SPELLS: SpellDefinition[] = [
     element: 'shadow',
     unlockLevel: 1,
     color: '#7e22ce',
-    description: 'Cleaves forward with dark shadow blades, piercing foes and draining life essence.',
+    description: 'İleri doğru karanlık gölge dalgası savurur, düşmanları biçer ve can çalar.',
   },
   {
     id: 'lightning_chain',
@@ -38,7 +38,7 @@ export const SPELLS: SpellDefinition[] = [
     element: 'lightning',
     unlockLevel: 1,
     color: '#38bdf8',
-    description: 'Unleashes jagged lightning that arcs across multiple nearby enemies.',
+    description: 'Yakındaki birden fazla düşmana sıçrayan zincirleme yıldırım akımı gönderir.',
   },
   {
     id: 'frost_nova',
@@ -51,7 +51,7 @@ export const SPELLS: SpellDefinition[] = [
     element: 'frost',
     unlockLevel: 1,
     color: '#67e8f9',
-    description: 'Erupts a ring of jagged ice crystals around Resul, freezing and slowing foes.',
+    description: 'Resul etrafında buz kristali halkası patlatarak düşmanları dondurur ve yavaşlatır.',
   },
   {
     id: 'flame_burst',
@@ -64,7 +64,7 @@ export const SPELLS: SpellDefinition[] = [
     element: 'fire',
     unlockLevel: 1,
     color: '#fb923c',
-    description: 'Detonates a searing pillar of hellfire at the target zone, scorching enemies.',
+    description: 'Hedef bölgede yakıcı cehennem ateşi sütunu patlatır ve alanı kavurur.',
   },
   {
     id: 'meteor_rain',
@@ -78,7 +78,7 @@ export const SPELLS: SpellDefinition[] = [
     unlockLevel: 2,
     color: '#ef4444',
     isHeavy: true,
-    description: 'Summons flaming meteors from the dark sky, shattering the ground on impact.',
+    description: 'Gökyüzünden alevli meteorlar indirir, çarpma alanında yüksek AoE hasarı verir.',
   },
   {
     id: 'black_hole',
@@ -92,7 +92,7 @@ export const SPELLS: SpellDefinition[] = [
     unlockLevel: 3,
     color: '#4c1d95',
     isHeavy: true,
-    description: 'Opens a gravitational singularity that pulls enemies inward and crushes them.',
+    description: 'Çevredeki düşmanları içine çeken ve sürekli ezen yerçekimi tekilliği açar.',
   },
   {
     id: 'dragons_wrath',
@@ -106,7 +106,7 @@ export const SPELLS: SpellDefinition[] = [
     unlockLevel: 4,
     color: '#f97316',
     isHeavy: true,
-    description: 'Manifests a spectral dragon breath wave that incinerates a wide path ahead.',
+    description: 'Önündeki geniş hattı küle çeviren ruhani ejderha nefesi dalgası püskürtür.',
   },
   {
     id: 'apocalypse',
@@ -120,7 +120,7 @@ export const SPELLS: SpellDefinition[] = [
     unlockLevel: 5,
     color: '#dc2626',
     isHeavy: true,
-    description: 'Etches a massive cursed rune circle that rains crimson doom across the battlefield.',
+    description: 'Savaş alanına devasa bir lanet çemberi çizerek sürekli yıkım yağdırır.',
   },
   {
     id: 'time_rift',
@@ -133,11 +133,11 @@ export const SPELLS: SpellDefinition[] = [
     element: 'chrono',
     unlockLevel: 3,
     color: '#2dd4bf',
-    description: 'Bends time in a dome around Resul, drastically slowing enemies and projectiles.',
+    description: 'Resul etrafında zamanı büken bir kubbe açarak düşmanları aşırı yavaşlatır.',
   },
   {
     id: 'divine_annihilation',
-    name: 'DIVINE ANNIHILATION',
+    name: 'Divine Annihilation',
     trName: 'İlahi Yok Oluş',
     keyLabel: 'R',
     manaCost: 75,
@@ -148,7 +148,7 @@ export const SPELLS: SpellDefinition[] = [
     color: '#fde047',
     isUltimate: true,
     isHeavy: true,
-    description: 'Resul ascends into the sky amidst rotating arcane sigils, unleashing cataclysmic annihilation.',
+    description: 'Resul göğe yükselip dönen rün mühürleri arasından tüm alanı yok eden Ultimate patlama tetikler.',
   },
 ];
 
